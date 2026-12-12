@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0b0d">
+<title>Pax Assistant</title>
+<link rel="icon" type="image/png" href="favicon.png">
+<style>
+  :root{--bg:#0b0b0d;--panel:#18181b;--line:rgba(255,255,255,.08);--text:#e8eaed;--muted:#9aa0a6;--accent:#8ab4f8;--grad:linear-gradient(90deg,#4285f4,#9b72cb,#d96570)}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  body{display:flex;flex-direction:column;align-items:center;padding:max(18px,env(safe-area-inset-top)) 18px max(18px,env(safe-area-inset-bottom))}
+  header{display:flex;align-items:center;gap:10px;width:100%;max-width:520px}
+  header img{width:34px;height:34px;filter:drop-shadow(0 0 7px rgba(168,199,250,.35))}
+  header h1{font-size:19px;font-weight:600;margin:0;flex:1}
+  header button{background:none;border:1px solid var(--line);color:var(--muted);border-radius:999px;padding:6px 12px;font-size:13px}
+  main{flex:1;width:100%;max-width:520px;display:flex;flex-direction:column}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:22px;margin-top:22px}
+  label{display:block;font-size:13px;color:var(--muted);margin:12px 0 6px}
+  input{width:100%;padding:13px 14px;border-radius:12px;border:1px solid var(--line);background:#0f0f12;color:var(--text);font-size:16px;outline:none}
+  input:focus{border-color:var(--accent)}
+  .btn{width:100%;margin-top:18px;padding:14px;border:0;border-radius:14px;background:var(--accent);color:#0b0b0d;font-weight:600;font-size:16px}
+  .err{color:#f28b82;font-size:14px;min-height:20px;margin-top:10px}
+  #log{flex:1;overflow-y:auto;padding:18px 2px 8px;display:flex;flex-direction:column;gap:12px}
+  .msg{max-width:86%;padding:12px 15px;border-radius:18px;line-height:1.45;font-size:16px;white-space:pre-wrap;word-wrap:break-word}
+  .you{align-self:flex-end;background:#26262b;border-bottom-right-radius:6px}
+  .pax{align-self:flex-start;background:transparent;border:1px solid var(--line);border-bottom-left-radius:6px}
+  .pax .who{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);margin-bottom:4px}
+  .pax .who img{width:16px;height:16px}
+  .note{align-self:center;color:var(--muted);font-size:13px}
+  .dots::after{content:"";animation:dots 1.2s steps(4) infinite}
+  @keyframes dots{0%{content:""}25%{content:"."}50%{content:".."}75%{content:"..."}}
+  #heard{min-height:26px;text-align:center;color:var(--muted);font-size:15px;margin:6px 0}
+  #micWrap{display:flex;flex-direction:column;align-items:center;gap:10px;padding:10px 0 6px}
+  #mic{width:96px;height:96px;border-radius:50%;border:0;background:#1f1f24;display:grid;place-items:center;position:relative;cursor:pointer;-webkit-tap-highlight-color:transparent}
+  #mic svg{width:40px;height:40px;fill:var(--text)}
+  #mic::before{content:"";position:absolute;inset:-3px;border-radius:50%;background:var(--grad);z-index:-1;opacity:.55}
+  #mic.on{background:#2a1d33}
+  #mic.on::before{opacity:1;animation:pulse 1.1s ease-in-out infinite}
+  @keyframes pulse{50%{inset:-10px;opacity:.6}}
+  #hint{font-size:13px;color:var(--muted)}
+  .row{display:flex;gap:8px;width:100%;margin-top:6px}
+  .row input{flex:1}
+  .row button{border:0;border-radius:12px;background:var(--accent);color:#0b0b0d;font-weight:600;padding:0 16px;font-size:15px}
+  .toggle{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--muted);margin-top:4px}
+  .hidden{display:none!important}
+</style>
+</head>
+<body>
+<header>
+  <img src="logo.png" alt="">
+  <h1>Pax Assistant</h1>
+  <button id="signOut" class="hidden">Sign out</button>
+</header>
+
+<main>
+  <!-- sign in -->
+  <section id="loginView" class="card">
+    <div style="font-size:15px;line-height:1.5">Sign in with your Pax account. Use the <b>same account</b> you typed into the Pax speaker's setup page.</div>
+    <label for="user">Username</label>
+    <input id="user" autocomplete="username" autocapitalize="off">
+    <label for="pass">Password</label>
+    <input id="pass" type="password" autocomplete="current-password">
+    <button class="btn" id="loginBtn">Sign in</button>
+    <div class="err" id="loginErr"></div>
+  </section>
+
+  <!-- talk -->
+  <section id="talkView" class="hidden" style="flex:1;display:flex;flex-direction:column">
+    <div id="log"><div class="note">Tap the mic and talk. Pax answers on your speaker.</div></div>
+    <div id="heard"></div>
+    <div id="micWrap">
+      <button id="mic" aria-label="Talk to Pax"><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg></button>
+      <div id="hint">Tap to talk</div>
+      <label class="toggle"><input type="checkbox" id="handsFree" style="width:auto"> Keep listening (hands-free)</label>
+    </div>
+    <div class="row">
+      <input id="typed" placeholder="…or type to Pax" enterkeyhint="send">
+      <button id="sendTyped">Send</button>
+    </div>
+  </section>
+</main>
+
+<script>
+const SUPABASE_URL = 'https://qndffjoyewpnatlrpwub.supabase.co';
+const ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFuZGZmam95ZXdwbmF0bHJwd3ViIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTUxMzU4NTQsImV4cCI6MjExMDcxMTg1NH0.v7NiQVmI19_gkZcdNBTOrGFjodZp_7JburxxudoLE_w';
+const $ = id => document.getElementById(id);
+const store = {
+  get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set: (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) {} },
+};
+let token = store.get('pax_token');
+
+async function rpc(fn, args) {
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', apikey: ANON, Authorization: `Bearer ${ANON}` },
+    body: JSON.stringify(args),
+  });
+  const t = await r.text();
+  let d = null; try { d = t ? JSON.parse(t) : null; } catch (e) {}
+  if (!r.ok) {
+    const msg = (d && d.message) || t || ('Error ' + r.status);
+    if (/Not signed in/i.test(msg)) { signOut(); throw new Error('Please sign in again.'); }
+    throw new Error(msg);
+  }
+  return d;
+}
+
+// ---------- sign in ----------
+function show() {
+  const inn = !!token;
+  $('loginView').classList.toggle('hidden', inn);
+  $('talkView').classList.toggle('hidden', !inn);
+  $('signOut').classList.toggle('hidden', !inn);
+}
+async function doLogin() {
+  $('loginErr').textContent = '';
+  const username = $('user').value.trim(), password = $('pass').value;
+  if (!username || !password) { $('loginErr').textContent = 'Type your username and password.'; return; }
+  $('loginBtn').disabled = true;
+  try {
+    const d = await rpc('pax_login', { p_username: username, p_password: password });
+    if (!d || d.error || !d.token) throw new Error((d && d.error) || 'Sign-in failed');
+    token = d.token; store.set('pax_token', token);
+    $('pass').value = '';
+    show();
+  } catch (e) { $('loginErr').textContent = e.message; }
+  finally { $('loginBtn').disabled = false; }
+}
+function signOut() {
+  stopListening();
+  if (token) rpc('pax_logout', { p_token: token }).catch(() => {});
+  token = null; store.set('pax_token', null); show();
+}
+$('loginBtn').onclick = doLogin;
+$('pass').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
+$('signOut').onclick = () => { token && signOut(); };
+
+// ---------- chat log ----------
+function add(kind, text) {
+  const el = document.createElement('div');
+  el.className = 'msg ' + kind;
+  if (kind === 'pax') {
+    el.innerHTML = '<div class="who"><img src="logo.png" alt="">Pax</div><div class="body"></div>';
+    el.querySelector('.body').textContent = text;
+  } else el.textContent = text;
+  $('log').appendChild(el);
+  $('log').scrollTop = $('log').scrollHeight;
+  return el;
+}
+function note(text) { const el = document.createElement('div'); el.className = 'note'; el.textContent = text; $('log').appendChild(el); $('log').scrollTop = $('log').scrollHeight; }
+
+// ---------- send to the speaker (through the Pax servers) ----------
+let busy = 0;
+async function send(text) {
+  text = String(text || '').trim();
+  if (!text) return;
+  add('you', text);
+  const bubble = add('pax', '');
+  const body = bubble.querySelector('.body');
+  body.textContent = 'Sending to your speaker'; body.classList.add('dots');
+  busy++;
+  try {
+    const id = await rpc('pax_speaker_send', { p_token: token, p_text: text });
+    const t0 = Date.now();
+    let picked = false;
+    while (Date.now() - t0 < 90000) {
+      await new Promise(r => setTimeout(r, 1200));
+      const s = await rpc('pax_speaker_get', { p_token: token, p_id: id });
+      if (!s) break;
+      if (s.status === 'working' && !picked) { picked = true; body.textContent = 'Pax is thinking'; }
+      if (s.status === 'done') { body.classList.remove('dots'); body.textContent = s.reply || '(no answer)'; return s.reply || ''; }
+      if (!picked && Date.now() - t0 > 12000) { body.classList.remove('dots'); body.textContent = "Your speaker didn't pick this up. Is the ESP32 plugged in and on Wi-Fi?"; return; }
+    }
+    body.classList.remove('dots'); body.textContent = "No answer yet. Pax may still say it on the speaker.";
+  } catch (e) {
+    body.classList.remove('dots'); body.textContent = '⚠️ ' + e.message;
+  } finally { busy--; }
+}
+$('sendTyped').onclick = () => { send($('typed').value); $('typed').value = ''; };
+$('typed').addEventListener('keydown', e => { if (e.key === 'Enter') $('sendTyped').click(); });
+
+// ---------- phone microphone → words ----------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, listening = false, wantListen = false;
+
+function stopListening() { wantListen = false; listening = false; try { rec && rec.abort(); } catch (e) {} uiMic(); }
+function uiMic() {
+  $('mic').classList.toggle('on', listening);
+  $('hint').textContent = listening ? ($('handsFree').checked ? 'Listening… tap to stop' : 'Listening…') : 'Tap to talk';
+}
+function startListening() {
+  if (!SR) { note("This browser can't use the mic for speech. Use Chrome on Android, or Safari on iPhone. You can still type."); return; }
+  if (listening) return;
+  wantListen = true;
+  rec = new SR();
+  rec.lang = navigator.language || 'en-US';
+  rec.interimResults = true;
+  rec.continuous = false;
+  rec.maxAlternatives = 1;
+  let finalText = '';
+  rec.onstart = () => { listening = true; uiMic(); };
+  rec.onresult = ev => {
+    let interim = '';
+    for (let i = ev.resultIndex; i < ev.results.length; i++) {
+      const r = ev.results[i];
+      if (r.isFinal) finalText += r[0].transcript; else interim += r[0].transcript;
+    }
+    $('heard').textContent = (finalText + ' ' + interim).trim();
+  };
+  rec.onerror = ev => {
+    if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') { note('Mic blocked. Allow microphone access for this page in your browser settings.'); wantListen = false; }
+    else if (ev.error !== 'no-speech' && ev.error !== 'aborted') note('Mic problem: ' + ev.error);
+  };
+  rec.onend = () => {
+    listening = false; uiMic();
+    $('heard').textContent = '';
+    const said = finalText.trim();
+    const again = wantListen && $('handsFree').checked;
+    if (!again) wantListen = false;
+    if (!said) { if (again) setTimeout(() => { if (wantListen && token) startListening(); }, 300); return; }
+    send(said).then(reply => {
+      if (!again || !wantListen || !token) return;
+      // don't listen while Pax is talking on the speaker, or the mic hears Pax and sends it back
+      const talkMs = Math.min(40000, 1500 + String(reply || '').length * 75);
+      $('hint').textContent = 'Waiting for Pax to finish talking…';
+      setTimeout(() => { if (wantListen && token) startListening(); }, talkMs);
+    });
+  };
+  try { rec.start(); } catch (e) { listening = false; uiMic(); }
+}
+$('mic').onclick = () => { listening || wantListen ? stopListening() : startListening(); };
+$('handsFree').onchange = () => { store.set('pax_handsfree', $('handsFree').checked ? '1' : null); uiMic(); };
+$('handsFree').checked = store.get('pax_handsfree') === '1';
+
+show();
+</script>
+</body>
+</html>

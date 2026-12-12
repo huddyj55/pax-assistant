@@ -1,0 +1,64 @@
+-- Pax Assistant: a mailbox between the phone mic page and the ESP32-C3 speaker.
+-- The phone drops what you said in here, the ESP32 picks it up, asks Pax (pax-cloud),
+-- speaks the answer, and writes the answer back so the phone can show it too.
+create table if not exists public.pax_speaker_msgs (
+  id bigint generated always as identity primary key,
+  account_id uuid not null references public.pax_accounts(id) on delete cascade,
+  heard text not null,
+  reply text,
+  status text not null default 'waiting',      -- waiting → working → done
+  created_at timestamptz not null default now(),
+  picked_at timestamptz
+);
+create index if not exists pax_speaker_msgs_pending on public.pax_speaker_msgs (account_id, status, id);
+alter table public.pax_speaker_msgs enable row level security;
+revoke all on public.pax_speaker_msgs from anon, authenticated;
+
+-- phone: "I heard this"
+create or replace function public.pax_speaker_send(p_token text, p_text text)
+returns bigint language plpgsql security definer set search_path = '' as $$
+declare a uuid := public.pax_account(p_token); i bigint;
+begin
+  if coalesce(trim(p_text), '') = '' then raise exception 'Nothing to send'; end if;
+  delete from public.pax_speaker_msgs where account_id = a and created_at < now() - interval '1 day';
+  insert into public.pax_speaker_msgs(account_id, heard) values (a, left(trim(p_text), 1000)) returning id into i;
+  return i;
+end $$;
+
+-- ESP32: "anything for me?"  (also re-hands a message the speaker grabbed but never finished)
+create or replace function public.pax_speaker_next(p_token text)
+returns json language plpgsql security definer set search_path = '' as $$
+declare a uuid := public.pax_account(p_token); r public.pax_speaker_msgs;
+begin
+  select * into r from public.pax_speaker_msgs
+   where account_id = a and created_at > now() - interval '2 minutes'
+     and (status = 'waiting' or (status = 'working' and picked_at < now() - interval '60 seconds'))
+   order by id limit 1 for update skip locked;
+  if r.id is null then return null; end if;
+  update public.pax_speaker_msgs set status = 'working', picked_at = now() where id = r.id;
+  return json_build_object('id', r.id, 'text', r.heard);
+end $$;
+
+-- ESP32: "here's what Pax said"
+create or replace function public.pax_speaker_done(p_token text, p_id bigint, p_reply text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare a uuid := public.pax_account(p_token);
+begin
+  update public.pax_speaker_msgs set status = 'done', reply = left(coalesce(p_reply, ''), 4000)
+   where id = p_id and account_id = a;
+end $$;
+
+-- phone: "what did Pax say?"
+create or replace function public.pax_speaker_get(p_token text, p_id bigint)
+returns json language plpgsql security definer set search_path = '' as $$
+declare a uuid := public.pax_account(p_token); r public.pax_speaker_msgs;
+begin
+  select * into r from public.pax_speaker_msgs where id = p_id and account_id = a;
+  if r.id is null then return null; end if;
+  return json_build_object('id', r.id, 'status', r.status, 'reply', r.reply);
+end $$;
+
+revoke all on function public.pax_speaker_send(text, text), public.pax_speaker_next(text),
+  public.pax_speaker_done(text, bigint, text), public.pax_speaker_get(text, bigint) from public;
+grant execute on function public.pax_speaker_send(text, text), public.pax_speaker_next(text),
+  public.pax_speaker_done(text, bigint, text), public.pax_speaker_get(text, bigint) to anon, authenticated;
