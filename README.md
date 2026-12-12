@@ -33,8 +33,8 @@ Turn the HW-104's knob down at first: the ESP32's signal is louder than the amp 
 
 **Arduino IDE**
 1. Boards Manager: install **esp32** by Espressif.
-2. Library Manager: install **ESP8266Audio** (by Earle Philhower) and **ArduinoJson** (v7, by Benoit Blanchon). The SAM voice is already inside the sketch folder (ESP8266SAM by Earle F. Philhower, III, GPL-3.0), so you don't install it.
-3. Open `firmware/pax_speaker/pax_speaker.ino` (keep all the files in that folder together).
+2. Library Manager: install **ArduinoJson** (v7, by Benoit Blanchon). That's the only library. The robot voice (SAM, from ESP8266SAM by Earle F. Philhower, III, GPL-3.0) is built into the one code file.
+3. Open `firmware/pax_speaker/pax_speaker.ino` (or paste it into a new sketch: it's one file).
 4. Tools → Board: **ESP32C3 Dev Module**, **USB CDC On Boot: Enabled**, Partition Scheme: **Huge APP**.
 5. Upload. Open Serial Monitor at 115200 to see what it's doing.
 
@@ -66,7 +66,7 @@ Open **https://huddyj55.github.io/pax-assistant/** on your phone, sign in with t
 | `supabase/speaker_setup.sql` | the mailbox (table + functions) on the Pax Supabase project |
 
 ## Notes
-- The voice is **SAM**, a classic 1980s robot voice made right on the ESP32. Change it in `setup()`: `VOICE_SAM`, `VOICE_ELF`, `VOICE_ROBOT`, `VOICE_STUFFY`, `VOICE_OLDLADY`, `VOICE_ET`. Volume is `VOLUME` at the top.
+- The voice is **SAM**, a classic 1980s robot voice made right on the ESP32. Change speed/pitch in `samSay()`; volume is `VOLUME` at the top.
 - The ESP32 uses HTTPS but doesn't check the server's certificate (`setInsecure()`). That's normal for hobby boards, but someone who controls your network could pretend to be the server.
 - The ESP32 keeps your Pax password in its flash memory so it can sign in again when its login runs out (every 60 days).
 - **When you get a mic:** an I2S mic (like an INMP441) can record on the ESP32 and send the audio to the Pax servers for speech-to-text. The rest stays the same.
