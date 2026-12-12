@@ -20,6 +20,17 @@
 #include <Preferences.h>
 #include <ArduinoJson.h>
 
+// ================= TYPE YOUR INFO HERE =================
+// Your home Wi-Fi (must be 2.4 GHz) and your Pax account.
+// Fill these in and the ESP32 connects by itself (no Pax-Setup step).
+// Leave them as "" to use the Pax-Setup Wi-Fi page instead.
+// Don't upload your filled-in copy to GitHub (it would show your passwords).
+const char* MY_WIFI_NAME     = "";
+const char* MY_WIFI_PASSWORD = "";
+const char* MY_PAX_USERNAME  = "";
+const char* MY_PAX_PASSWORD  = "";
+// ========================================================
+
 // ---------------- pins ----------------
 #define SPEAKER_PIN 3      // PWM audio out → HW-104 input (through the little filter in the README)
 #define LED_PIN     8      // Super Mini blue LED (on when LOW)
@@ -4650,6 +4661,7 @@ void runSetupPortal() {
   Serial.println("Starting setup Wi-Fi: Pax-Setup  →  http://192.168.4.1");
   WiFi.mode(WIFI_AP);
   WiFi.softAP("Pax-Setup");
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);   // ESP32-C3 Super Mini fix: its antenna drops out at full power
   delay(200);
   // answer every web address with this ESP32, so phones pop the setup page up by themselves
   // (like hotel Wi-Fi) and stay connected even though there's no internet
@@ -4835,17 +4847,26 @@ void setup() {
   paxPass  = prefs.getString("ppass", "");
   token    = prefs.getString("token", "");
 
+  // info typed into the code wins over the setup page
+  if (strlen(MY_WIFI_NAME)) { wifiSsid = MY_WIFI_NAME; wifiPass = MY_WIFI_PASSWORD; }
+  if (strlen(MY_PAX_USERNAME)) {
+    if (paxUser != MY_PAX_USERNAME) { token = ""; prefs.remove("token"); }
+    paxUser = MY_PAX_USERNAME; paxPass = MY_PAX_PASSWORD;
+  }
+
   if (wifiSsid.isEmpty() || paxUser.isEmpty() || paxPass.isEmpty()) runSetupPortal();
 
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
   WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);   // ESP32-C3 Super Mini fix: its antenna drops out at full power
   Serial.printf("Connecting to %s", wifiSsid.c_str());
   uint32_t t = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - t < 20000) { delay(300); Serial.print('.'); digitalWrite(LED_PIN, !digitalRead(LED_PIN)); }
   Serial.println();
   if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("Couldn't join Wi-Fi.");
+    Serial.println("Couldn't join Wi-Fi. Check the name and password (2.4 GHz only).");
+    if (strlen(MY_WIFI_NAME)) { speak("I can't find your wifi. Check the name and password in my code."); delay(5000); ESP.restart(); }
     speak("I can't find your wifi. Join Pax setup on your phone.");
     runSetupPortal();
   }
@@ -4855,6 +4876,7 @@ void setup() {
   tls.setInsecure();   // see README: skips checking the server's certificate
   if (token.isEmpty() && !login()) {
     speak("I couldn't sign in to Pax. Check your username and password.");
+    if (strlen(MY_PAX_USERNAME)) { delay(10000); ESP.restart(); }
     runSetupPortal();
   }
   speak("Hi, I'm Pax. Talk to me from your phone.");
