@@ -33,8 +33,8 @@ Turn the HW-104's knob down at first: the ESP32's signal is louder than the amp 
 
 **Arduino IDE**
 1. Boards Manager: install **esp32** by Espressif.
-2. Library Manager: install **ESP8266Audio**, **ESP8266SAM** (both by Earle Philhower) and **ArduinoJson** (v7, by Benoit Blanchon).
-3. Open `firmware/pax_speaker/pax_speaker.ino`.
+2. Library Manager: install **ESP8266Audio** (by Earle Philhower) and **ArduinoJson** (v7, by Benoit Blanchon). The SAM voice is already inside the sketch folder (ESP8266SAM by Earle F. Philhower, III, GPL-3.0), so you don't install it.
+3. Open `firmware/pax_speaker/pax_speaker.ino` (keep all the files in that folder together).
 4. Tools → Board: **ESP32C3 Dev Module**, **USB CDC On Boot: Enabled**, Partition Scheme: **Huge APP**.
 5. Upload. Open Serial Monitor at 115200 to see what it's doing.
 

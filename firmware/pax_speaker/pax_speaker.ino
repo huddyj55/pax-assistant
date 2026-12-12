@@ -8,7 +8,8 @@
   open http://192.168.4.1 and type your Wi-Fi + your Pax username and password.
   To redo setup later: hold the BOOT button while you plug it in (keep holding ~3 seconds).
 
-  Libraries (Arduino IDE → Library Manager):  ESP8266Audio, ESP8266SAM, ArduinoJson (v7)
+  Libraries (Arduino IDE → Library Manager):  ESP8266Audio, ArduinoJson (v7)
+  The SAM voice files (ESP8266SAM by Earle F. Philhower, III, GPL-3.0) are already in this folder.
   Board: "ESP32C3 Dev Module", USB CDC On Boot: Enabled
 */
 #include <WiFi.h>
@@ -18,7 +19,7 @@
 #include <Preferences.h>
 #include <ArduinoJson.h>
 #include <AudioOutput.h>
-#include <ESP8266SAM.h>
+#include "ESP8266SAM.h"
 
 // ---------------- pins ----------------
 #define SPEAKER_PIN 3      // PWM audio out → HW-104 input (through the little filter in the README)
