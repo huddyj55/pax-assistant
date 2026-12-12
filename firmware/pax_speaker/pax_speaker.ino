@@ -16,6 +16,7 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <WebServer.h>
+#include <DNSServer.h>
 #include <Preferences.h>
 #include <ArduinoJson.h>
 
@@ -4649,6 +4650,11 @@ void runSetupPortal() {
   Serial.println("Starting setup Wi-Fi: Pax-Setup  →  http://192.168.4.1");
   WiFi.mode(WIFI_AP);
   WiFi.softAP("Pax-Setup");
+  delay(200);
+  // answer every web address with this ESP32, so phones pop the setup page up by themselves
+  // (like hotel Wi-Fi) and stay connected even though there's no internet
+  DNSServer dns;
+  dns.start(53, "*", WiFi.softAPIP());
   WebServer server(80);
   bool saved = false;
 
@@ -4676,8 +4682,15 @@ void runSetupPortal() {
     saved = true;
   });
 
+  // phones check addresses like /generate_204 or /hotspot-detect.html: send them all to the setup page
+  server.onNotFound([&]() {
+    server.sendHeader("Location", "http://192.168.4.1/", true);
+    server.send(302, "text/plain", "");
+  });
+
   uint32_t blink = 0;
   while (!saved) {
+    dns.processNextRequest();
     server.handleClient();
     if (millis() - blink > 300) { blink = millis(); digitalWrite(LED_PIN, !digitalRead(LED_PIN)); }
     delay(2);
