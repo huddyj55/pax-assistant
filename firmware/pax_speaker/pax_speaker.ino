@@ -4,28 +4,34 @@
   Phone mic page  →  Pax servers (mailbox)  →  this ESP32  →  pax-cloud (Pax's brain)
                   →  this ESP32 speaks the answer on GPIO 3  →  HW-104 amp  →  speaker
 
-  First boot: the ESP32 makes a Wi-Fi network called "Pax-Setup". Join it on your phone,
-  open http://192.168.4.1 and type your Wi-Fi + your Pax username and password.
-  To redo setup later: hold the BOOT button while you plug it in (keep holding ~3 seconds).
+  Setup: open the Pax Assistant app on your phone (huddyj55.github.io/pax-assistant),
+  tap "Speaker", connect to "Pax Speaker" over Bluetooth, type your Wi-Fi, and sign it in.
+  You can add more Wi-Fi networks (hotspots too) from the app any time.
+  To forget everything: hold the BOOT button while you plug it in (keep holding ~3 seconds).
 
   Only ONE library needed (Arduino IDE → Library Manager):  ArduinoJson (v7) by Benoit Blanchon
   The robot voice (SAM, from ESP8266SAM by Earle F. Philhower, III, GPL-3.0) is built into this file.
-  Board: "ESP32C3 Dev Module", USB CDC On Boot: Enabled
+  Board: "ESP32C3 Dev Module", USB CDC On Boot: Enabled, Partition Scheme: Huge APP (needed: Bluetooth is big)
 */
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
-#include <WebServer.h>
-#include <DNSServer.h>
 #include <WiFiMulti.h>
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
+  #include <BLE.h>
+#else
+  #include <BLEDevice.h>
+  #include <BLEServer.h>
+  #include <BLE2902.h>
+#endif
 #include <Preferences.h>
 #include <ArduinoJson.h>
 
-// ================= TYPE YOUR INFO HERE =================
-// Your Wi-Fi networks: home, your phone's hotspot, a friend's house... add as many as you want.
-// It joins whichever one it can find (the strongest one if it finds more than one),
-// and switches by itself when one goes away. Must be 2.4 GHz.
-// Don't upload your filled-in copy to GitHub (it would show your passwords).
+// ================= OPTIONAL: TYPE YOUR INFO HERE =================
+// You don't have to: the Pax Assistant app can add Wi-Fi and sign the speaker in over Bluetooth.
+// Anything typed here is used too. Must be 2.4 GHz.
+// It joins whichever known network it can find, and switches by itself when one goes away.
+// Don't upload a filled-in copy to GitHub (it would show your passwords).
 const char* MY_WIFI[][2] = {
   { "", "" },   // { "home wifi name",  "password" }
   { "", "" },   // { "phone hotspot",   "password" }
@@ -33,8 +39,6 @@ const char* MY_WIFI[][2] = {
 };
 const char* MY_PAX_USERNAME  = "";
 const char* MY_PAX_PASSWORD  = "";
-// If it can't find any of these, it makes a "Pax-Setup" Wi-Fi for 3 minutes so you can
-// add a new network from your phone, then it tries again.
 // ========================================================
 
 // ---------------- pins ----------------
@@ -52,7 +56,7 @@ const uint8_t  VOLUME  = 85;        // 0–100 (turn the HW-104 knob for the res
 
 // ---------------- saved settings ----------------
 Preferences prefs;
-String wifiSsid, wifiPass, paxUser, paxPass, token;
+String paxUser, paxPass, token;
 
 // conversation memory that pax-cloud hands back each time
 String ctxName, ctxTopic, ctxMore = "[]";
@@ -4673,71 +4677,157 @@ void speak(const String& text) {
 }
 
 // ======================================================================
-//  Setup page ("Pax-Setup" Wi-Fi)
+//  Saved Wi-Fi networks (added from the app over Bluetooth)
 // ======================================================================
-String htmlEscape(const String& s) {
-  String o;
-  for (size_t i = 0; i < s.length(); i++) {
-    char c = s[i];
-    if (c == '<') o += "&lt;"; else if (c == '>') o += "&gt;"; else if (c == '"') o += "&quot;"; else if (c == '&') o += "&amp;"; else o += c;
+const int MAX_SAVED_NETS = 10;
+JsonDocument savedNets;          // [["name","password"], ...]
+
+void loadSavedNets() {
+  savedNets.clear();
+  if (deserializeJson(savedNets, prefs.getString("nets", "[]")) || !savedNets.is<JsonArray>()) {
+    savedNets.clear();
+    savedNets.to<JsonArray>();
   }
-  return o;
+}
+void storeSavedNets() {
+  String s;
+  serializeJson(savedNets, s);
+  prefs.putString("nets", s);
+}
+// add or update a network. returns false if the name is empty
+bool saveNet(const String& name, const String& pass) {
+  if (!name.length()) return false;
+  JsonArray a = savedNets.as<JsonArray>();
+  for (size_t i = 0; i < a.size(); i++) {
+    if (a[i][0].as<String>() == name) { a.remove(i); break; }
+  }
+  while (a.size() >= MAX_SAVED_NETS) a.remove(0);      // forget the oldest
+  JsonArray n = a.add<JsonArray>();
+  n.add(name);
+  n.add(pass);
+  storeSavedNets();
+  return true;
+}
+bool forgetNet(const String& name) {
+  JsonArray a = savedNets.as<JsonArray>();
+  for (size_t i = 0; i < a.size(); i++) {
+    if (a[i][0].as<String>() == name) { a.remove(i); storeSavedNets(); return true; }
+  }
+  return false;
 }
 
-// timeoutMs = 0 means wait until something is saved. Either way it restarts at the end.
-void runSetupPortal(uint32_t timeoutMs = 0) {
-  Serial.println("Starting setup Wi-Fi: Pax-Setup  →  http://192.168.4.1");
-  WiFi.mode(WIFI_AP);
-  WiFi.softAP("Pax-Setup");
-  WiFi.setTxPower(WIFI_POWER_8_5dBm);   // ESP32-C3 Super Mini fix: its antenna drops out at full power
-  delay(200);
-  // answer every web address with this ESP32, so phones pop the setup page up by themselves
-  // (like hotel Wi-Fi) and stay connected even though there's no internet
-  DNSServer dns;
-  dns.start(53, "*", WiFi.softAPIP());
-  WebServer server(80);
-  bool saved = false;
+// ======================================================================
+//  Bluetooth: the Pax Assistant app connects here to add Wi-Fi and sign the speaker in
+// ======================================================================
+#define BLE_SERVICE "8a3f0001-6b2e-4c1a-9d3e-7a1f5c2b9e01"
+#define BLE_CMD     "8a3f0002-6b2e-4c1a-9d3e-7a1f5c2b9e01"   // app → speaker (JSON, ends with a newline)
+#define BLE_STATUS  "8a3f0003-6b2e-4c1a-9d3e-7a1f5c2b9e01"   // speaker → app (JSON)
 
-  server.on("/", HTTP_GET, [&]() {
-    String page =
-      "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>"
-      "<title>Pax Speaker setup</title><style>body{font-family:sans-serif;background:#0b0f19;color:#e8ecf5;max-width:420px;margin:30px auto;padding:0 16px}"
-      "input{width:100%;padding:12px;margin:6px 0 14px;border-radius:10px;border:1px solid #334;background:#141a2b;color:#fff;box-sizing:border-box;font-size:16px}"
-      "button{width:100%;padding:14px;border:0;border-radius:12px;background:#3b82f6;color:#fff;font-size:17px}</style>"
-      "<h2>Pax Speaker setup</h2><form method=post action=/save>"
-      "<b>Your Wi-Fi</b><input name=ssid placeholder='Wi-Fi name' value=\"" + htmlEscape(wifiSsid) + "\">"
-      "<input name=wpass type=password placeholder='Wi-Fi password'>"
-      "<b>Your Pax account</b><input name=user placeholder='Pax username' value=\"" + htmlEscape(paxUser) + "\">"
-      "<input name=ppass type=password placeholder='Pax password'>"
-      "<button>Save</button></form><p style='opacity:.6'>Use the same Pax account you sign in with on the phone page.</p>";
-    server.send(200, "text/html", page);
-  });
-  server.on("/save", HTTP_POST, [&]() {
-    prefs.putString("ssid", server.arg("ssid"));
-    if (server.arg("wpass").length()) prefs.putString("wpass", server.arg("wpass"));
-    prefs.putString("user", server.arg("user"));
-    if (server.arg("ppass").length()) prefs.putString("ppass", server.arg("ppass"));
-    prefs.remove("token");
-    server.send(200, "text/html", "<meta name=viewport content='width=device-width'><body style='font-family:sans-serif'><h2>Saved!</h2>The Pax speaker is restarting. Join your normal Wi-Fi again.");
-    saved = true;
-  });
+SemaphoreHandle_t bleLock = nullptr;
+String bleIn;                  // pieces arriving from the app
+String bleCmds;                // whole commands (one per line) waiting for loop()
+volatile bool bleChanged = true;
+volatile bool bleConnected = false;
+String speakerMsg = "Starting";
 
-  // phones check addresses like /generate_204 or /hotspot-detect.html: send them all to the setup page
-  server.onNotFound([&]() {
-    server.sendHeader("Location", "http://192.168.4.1/", true);
-    server.send(302, "text/plain", "");
-  });
-
-  uint32_t blink = 0, started = millis();
-  while (!saved && (timeoutMs == 0 || millis() - started < timeoutMs)) {
-    dns.processNextRequest();
-    server.handleClient();
-    if (millis() - blink > 300) { blink = millis(); digitalWrite(LED_PIN, !digitalRead(LED_PIN)); }
-    delay(2);
+// the app sends small pieces; glue them together until a newline ends a command
+void bleGot(const String& piece) {
+  if (!bleLock) return;
+  xSemaphoreTake(bleLock, portMAX_DELAY);
+  bleIn += piece;
+  int nl;
+  while ((nl = bleIn.indexOf('\n')) >= 0) {
+    bleCmds += bleIn.substring(0, nl + 1);
+    bleIn = bleIn.substring(nl + 1);
   }
-  if (!saved) Serial.println("Setup timed out: trying the Wi-Fi networks again.");
-  delay(1500);
-  ESP.restart();
+  if (bleIn.length() > 1000) bleIn = "";
+  xSemaphoreGive(bleLock);
+}
+
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
+static const BLEUUID SVC_UUID(BLE_SERVICE);
+static const BLEUUID CMD_UUID(BLE_CMD);
+static const BLEUUID STATUS_UUID(BLE_STATUS);
+BLECharacteristic statusChr;
+
+void bleBegin() {
+  bleLock = xSemaphoreCreateMutex();
+  BLE.begin("Pax Speaker");
+  BLE.setMTU(185);
+  BLEServer srv = BLE.createServer();
+  srv.advertiseOnDisconnect(true);
+  srv.onConnect([](BLEServer &, const BLEConnInfo &) { bleConnected = true; bleChanged = true; });
+  srv.onDisconnect([](BLEServer &, const BLEConnInfo &, uint8_t) { bleConnected = false; });
+  BLEService svc = srv.createService(SVC_UUID);
+  BLECharacteristic cmdChr = svc.createCharacteristic(CMD_UUID, BLEProperty::Write, BLEPermission::WriteOpen);
+  cmdChr.onWrite([](BLECharacteristic &c, const BLEConnInfo &) { bleGot(c.getStringValue()); });
+  statusChr = svc.createCharacteristic(STATUS_UUID, BLEProperty::Read | BLEProperty::Notify, BLEPermission::ReadOpen);
+  statusChr.setValue(String("{}"));
+  srv.start();
+  BLEAdvertising adv = BLE.getAdvertising();
+  adv.addServiceUUID(SVC_UUID);
+  adv.setScanResponse(true);
+  BLE.startAdvertising();
+}
+void bleSetStatus(const String& s) {
+  statusChr.setValue(s);
+  if (bleConnected) statusChr.notify();
+}
+#else
+BLECharacteristic* statusChr = nullptr;
+
+class PaxServerCB : public BLEServerCallbacks {
+  void onConnect(BLEServer*) override { bleConnected = true; bleChanged = true; }
+  void onDisconnect(BLEServer*) override { bleConnected = false; BLEDevice::startAdvertising(); }
+};
+class PaxCmdCB : public BLECharacteristicCallbacks {
+  void onWrite(BLECharacteristic* c) override { bleGot(String(c->getValue().c_str())); }
+};
+
+void bleBegin() {
+  bleLock = xSemaphoreCreateMutex();
+  BLEDevice::init("Pax Speaker");
+  BLEDevice::setMTU(185);
+  BLEServer* srv = BLEDevice::createServer();
+  srv->setCallbacks(new PaxServerCB());
+  BLEService* svc = srv->createService(BLE_SERVICE);
+  BLECharacteristic* cmdChr = svc->createCharacteristic(BLE_CMD, BLECharacteristic::PROPERTY_WRITE);
+  cmdChr->setCallbacks(new PaxCmdCB());
+  statusChr = svc->createCharacteristic(BLE_STATUS, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY);
+  statusChr->addDescriptor(new BLE2902());
+  statusChr->setValue("{}");
+  svc->start();
+  BLEAdvertising* adv = BLEDevice::getAdvertising();
+  adv->addServiceUUID(BLE_SERVICE);
+  adv->setScanResponse(true);
+  BLEDevice::startAdvertising();
+}
+void bleSetStatus(const String& s) {
+  statusChr->setValue(s.c_str());
+  if (bleConnected) statusChr->notify();
+}
+#endif
+
+String statusJson() {
+  JsonDocument d;
+  d["v"] = 1;
+  d["online"] = WiFi.status() == WL_CONNECTED;
+  d["wifi"] = WiFi.status() == WL_CONNECTED ? WiFi.SSID() : String("");
+  d["pax"] = token.length() > 0;
+  d["user"] = paxUser;
+  d["msg"] = speakerMsg;
+  JsonArray nets = d["nets"].to<JsonArray>();
+  for (JsonArray n : savedNets.as<JsonArray>()) nets.add(n[0].as<String>());
+  for (auto& n : MY_WIFI) if (n[0] && strlen(n[0])) nets.add(String(n[0]) + " (in code)");
+  String s;
+  serializeJson(d, s);
+  return s;
+}
+void setMsg(const String& m) {
+  if (m == speakerMsg) return;
+  speakerMsg = m;
+  Serial.printf("[status] %s\n", m.c_str());
+  bleChanged = true;
 }
 
 // ======================================================================
@@ -4761,7 +4851,17 @@ int postJson(const String& path, const String& body, String& out, uint32_t timeo
   return code;
 }
 
+void saveToken(const String& t) {
+  token = t;
+  prefs.putString("token", token);
+  prefs.putString("user", paxUser);
+  prefs.putULong("tokday", (unsigned long)(millis() / 1000));
+  bleChanged = true;
+}
+
+// sign in with a username + password typed into the code (optional)
 bool login() {
+  if (!paxUser.length() || !paxPass.length()) return false;
   JsonDocument req;
   req["p_username"] = paxUser;
   req["p_password"] = paxPass;
@@ -4770,8 +4870,7 @@ bool login() {
   int code = postJson("/rest/v1/rpc/pax_login", body, resp);
   JsonDocument doc;
   if (code == 200 && !deserializeJson(doc, resp) && doc["token"].is<const char*>()) {
-    token = doc["token"].as<String>();
-    prefs.putString("token", token);
+    saveToken(doc["token"].as<String>());
     Serial.println("Signed in to Pax.");
     return true;
   }
@@ -4779,8 +4878,36 @@ bool login() {
   return false;
 }
 
-bool signedOut(int code, const String& resp) {
+// swap our login for a fresh one now and then, so it never runs out (they last 60 days)
+bool refreshToken() {
+  if (!token.length()) return false;
+  JsonDocument req;
+  req["p_token"] = token;
+  String body, resp;
+  serializeJson(req, body);
+  int code = postJson("/rest/v1/rpc/pax_speaker_pair", body, resp);
+  JsonDocument doc;
+  if (code == 200 && !deserializeJson(doc, resp) && doc["token"].is<const char*>()) {
+    if (doc["username"].is<const char*>()) paxUser = doc["username"].as<String>();
+    saveToken(doc["token"].as<String>());
+    Serial.println("Pax login refreshed.");
+    return true;
+  }
+  return false;
+}
+
+bool isSignedOut(int code, const String& resp) {
   return (code == 401 || code == 403 || code == 400) && resp.indexOf("Not signed in") >= 0;
+}
+// the server says our login isn't good any more
+bool handleSignedOut() {
+  if (login()) return true;
+  token = "";
+  prefs.remove("token");
+  bleChanged = true;
+  setMsg("Signed out: connect me again in the app");
+  speak("I got signed out. Open the Pax app and connect me again.");
+  return false;
 }
 
 // ask the mailbox if the phone heard anything. returns true and fills id/text if so
@@ -4790,7 +4917,7 @@ bool nextMessage(long& id, String& text) {
   String body, resp;
   serializeJson(req, body);
   int code = postJson("/rest/v1/rpc/pax_speaker_next", body, resp);
-  if (signedOut(code, resp)) { login(); return false; }
+  if (isSignedOut(code, resp)) { handleSignedOut(); return false; }
   if (code != 200) { if (code != -1) Serial.printf("mailbox %d: %s\n", code, resp.c_str()); return false; }
   JsonDocument doc;
   if (deserializeJson(doc, resp) || doc.isNull() || !doc["id"].is<long>()) return false;
@@ -4822,9 +4949,9 @@ String askPax(const String& text) {
       if (doc["error"].is<const char*>()) {
         String err = doc["error"].as<String>();
         Serial.printf("pax-cloud error: %s\n", err.c_str());
-        if (err.indexOf("sign in") >= 0 && attempt == 0 && login()) {
-          req["token"] = token; body = ""; serializeJson(req, body);
-          continue;
+        if (err.indexOf("sign in") >= 0) {
+          if (attempt == 0 && handleSignedOut()) { req["token"] = token; body = ""; serializeJson(req, body); continue; }
+          return "";
         }
         return "Sorry, my brain had a hiccup.";
       }
@@ -4853,31 +4980,105 @@ void sendReply(long id, const String& reply) {
 }
 
 // ======================================================================
-//  Wi-Fi: every network typed in the code + the one saved from the setup page
+//  Wi-Fi: networks typed in the code + networks added from the app
 // ======================================================================
 WiFiMulti wifiMulti;
 int knownNetworks = 0;
 
+void addNet(const char* name, const char* pass) {
+  if (!name || !strlen(name)) return;
+  wifiMulti.addAP(name, pass);
+  knownNetworks++;
+  Serial.printf("Known Wi-Fi: %s\n", name);
+}
 void addNetworks() {
-  for (auto& n : MY_WIFI) {
-    if (n[0] && strlen(n[0])) { wifiMulti.addAP(n[0], n[1]); knownNetworks++; Serial.printf("Known Wi-Fi: %s\n", n[0]); }
-  }
-  if (wifiSsid.length()) { wifiMulti.addAP(wifiSsid.c_str(), wifiPass.c_str()); knownNetworks++; Serial.printf("Known Wi-Fi (setup page): %s\n", wifiSsid.c_str()); }
+  for (auto& n : MY_WIFI) addNet(n[0], n[1]);
+  for (JsonArray n : savedNets.as<JsonArray>()) addNet(n[0].as<const char*>(), n[1].as<const char*>());
 }
 
-// try for up to `ms` to join any known network
-bool joinWifi(uint32_t ms) {
-  uint32_t t = millis();
-  while (millis() - t < ms) {
-    if (wifiMulti.run(8000) == WL_CONNECTED) {
-      WiFi.setTxPower(WIFI_POWER_8_5dBm);   // ESP32-C3 Super Mini fix: its antenna drops out at full power
-      Serial.printf("Wi-Fi OK: %s  (%s)\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
-      return true;
-    }
-    digitalWrite(LED_PIN, !digitalRead(LED_PIN));
-    Serial.print('.');
+// try once (up to ~8 s) to join any known network
+bool tryWifi() {
+  if (knownNetworks == 0) return false;
+  if (wifiMulti.run(8000) == WL_CONNECTED) {
+    WiFi.setTxPower(WIFI_POWER_8_5dBm);   // ESP32-C3 Super Mini fix: its antenna drops out at full power
+    Serial.printf("Wi-Fi OK: %s  (%s)\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
+    bleChanged = true;
+    return true;
   }
   return false;
+}
+
+// ======================================================================
+//  Commands from the app
+// ======================================================================
+void runCommand(const String& line) {
+  JsonDocument c;
+  if (deserializeJson(c, line)) { Serial.printf("bad command: %s\n", line.c_str()); return; }
+
+  if (c["wifi"].is<JsonObject>()) {                       // {"wifi":{"ssid":"..","pass":".."}}
+    String name = c["wifi"]["ssid"] | "";
+    String pass = c["wifi"]["pass"] | "";
+    name.trim();
+    if (saveNet(name, pass)) {
+      wifiMulti.addAP(name.c_str(), pass.c_str());
+      knownNetworks++;
+      setMsg("Saved Wi-Fi " + name);
+      if (WiFi.status() != WL_CONNECTED || c["wifi"]["now"] == true) {
+        setMsg("Joining " + name + "...");
+        WiFi.disconnect();
+        WiFi.begin(name.c_str(), pass.c_str());
+        uint32_t t = millis();
+        while (WiFi.status() != WL_CONNECTED && millis() - t < 15000) delay(200);
+        if (WiFi.status() == WL_CONNECTED) {
+          WiFi.setTxPower(WIFI_POWER_8_5dBm);
+          setMsg("Connected to " + name);
+          speak("Connected to wifi.");
+        } else {
+          setMsg("Couldn't join " + name + ". Check the password (2.4 GHz only).");
+          speak("I couldn't join that wifi. Check the password.");
+        }
+      }
+    }
+  }
+  if (c["forget"].is<const char*>()) {                     // {"forget":"name"}
+    String name = c["forget"].as<String>();
+    if (forgetNet(name)) {
+      setMsg("Forgot " + name + ". Restarting...");
+      bleSetStatus(statusJson());
+      delay(1500);
+      ESP.restart();                                       // simplest way to drop it from the list
+    }
+  }
+  if (c["pax"].is<JsonObject>()) {                        // {"pax":{"token":"..","user":".."}}
+    String t = c["pax"]["token"] | "";
+    if (t.length() == 64) {
+      paxUser = c["pax"]["user"] | "";
+      paxPass = "";
+      ctxName = ""; ctxTopic = ""; ctxMore = "[]";
+      saveToken(t);
+      setMsg("Signed in to Pax as " + paxUser);
+      speak("Signed in to Pax.");
+    }
+  }
+  if (c["test"] == true) speak("Hi, I'm Pax. I can hear you.");
+  bleChanged = true;
+}
+
+void handleBle() {
+  String cmds;
+  if (bleLock && xSemaphoreTake(bleLock, 0) == pdTRUE) {
+    cmds = bleCmds;
+    bleCmds = "";
+    xSemaphoreGive(bleLock);
+  }
+  int nl;
+  while ((nl = cmds.indexOf('\n')) >= 0) {
+    String line = cmds.substring(0, nl);
+    cmds = cmds.substring(nl + 1);
+    line.trim();
+    if (line.length()) runCommand(line);
+  }
+  if (bleChanged) { bleChanged = false; bleSetStatus(statusJson()); }
 }
 
 // ======================================================================
@@ -4892,65 +5093,88 @@ void setup() {
   disableCore0WDT();       // speaking keeps the CPU busy; don't let the watchdog reset it mid-sentence
 
   prefs.begin("paxspk", false);
-  // hold BOOT at power-up for ~3 s → forget settings
+  // hold BOOT at power-up for ~3 s → forget everything (saved Wi-Fi and Pax login)
   if (digitalRead(BOOT_PIN) == LOW) {
     uint32_t t = millis();
     while (digitalRead(BOOT_PIN) == LOW && millis() - t < 3000) delay(10);
     if (millis() - t >= 3000) { prefs.clear(); Serial.println("Settings cleared."); }
   }
-  wifiSsid = prefs.getString("ssid", "");
-  wifiPass = prefs.getString("wpass", "");
-  paxUser  = prefs.getString("user", "");
-  paxPass  = prefs.getString("ppass", "");
-  token    = prefs.getString("token", "");
+  paxUser = prefs.getString("user", "");
+  token   = prefs.getString("token", "");
+  loadSavedNets();
 
-  // Pax login typed into the code wins over the setup page
+  // a Pax login typed into the code wins
   if (strlen(MY_PAX_USERNAME)) {
     if (paxUser != MY_PAX_USERNAME) { token = ""; prefs.remove("token"); }
-    paxUser = MY_PAX_USERNAME; paxPass = MY_PAX_PASSWORD;
+    paxUser = MY_PAX_USERNAME;
+    paxPass = MY_PAX_PASSWORD;
   }
 
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
   WiFi.setTxPower(WIFI_POWER_8_5dBm);
+  tls.setInsecure();       // see README: skips checking the server's certificate
   addNetworks();
-  if (knownNetworks == 0 || paxUser.isEmpty() || paxPass.isEmpty()) runSetupPortal();
+  bleBegin();              // the app can find "Pax Speaker" over Bluetooth from now on
+  setMsg(knownNetworks ? "Looking for Wi-Fi" : "No Wi-Fi yet: add one in the app");
+  handleBle();
 
-  Serial.print("Looking for Wi-Fi");
-  if (!joinWifi(40000)) {
-    Serial.println("\nCouldn't find any of my Wi-Fi networks.");
-    speak("I can't find any wifi I know. Join Pax setup on your phone to add one.");
-    runSetupPortal(180000);   // 3 minutes, then it restarts and looks again
+  if (knownNetworks == 0) speak("Hi, I'm Pax. Open the Pax app on your phone to connect me to wifi.");
+  else {
+    uint32_t t = millis();
+    while (!tryWifi() && millis() - t < 30000) { handleBle(); digitalWrite(LED_PIN, !digitalRead(LED_PIN)); }
+    digitalWrite(LED_PIN, HIGH);
+    if (WiFi.status() != WL_CONNECTED) speak("I can't find any wifi I know. Open the Pax app to add one.");
   }
-  digitalWrite(LED_PIN, HIGH);
-
-  tls.setInsecure();   // see README: skips checking the server's certificate
-  if (token.isEmpty() && !login()) {
-    speak("I couldn't sign in to Pax. Check your username and password.");
-    if (strlen(MY_PAX_USERNAME)) { delay(10000); ESP.restart(); }
-    runSetupPortal();
-  }
-  speak("Hi, I'm Pax. Talk to me from your phone.");
 }
 
 void loop() {
-  static uint32_t lastPoll = 0;
+  static uint32_t lastPoll = 0, lastWifiTry = 0, lastRefresh = 0;
+  static bool greeted = false, nagged = false;
+  handleBle();
+
+  // ---- Wi-Fi
   if (WiFi.status() != WL_CONNECTED) {
-    // lost it (left home, hotspot turned off...): find any known network again
-    Serial.print("Wi-Fi lost, looking");
-    if (!joinWifi(15000)) Serial.println(" still nothing");
+    setMsg(knownNetworks ? "Looking for Wi-Fi" : "No Wi-Fi yet: add one in the app");
+    if (millis() - lastWifiTry > 10000) {
+      lastWifiTry = millis();
+      digitalWrite(LED_PIN, LOW);
+      tryWifi();
+      digitalWrite(LED_PIN, HIGH);
+    }
+    delay(50);
     return;
   }
+
+  // ---- Pax login
+  if (!token.length()) {
+    if (paxPass.length() && millis() - lastWifiTry > 15000) { lastWifiTry = millis(); login(); }
+    setMsg("On Wi-Fi " + WiFi.SSID() + ". Sign me in from the app");
+    if (!nagged) { nagged = true; speak("I'm on wifi. Now sign me in to Pax from the app."); }
+    delay(50);
+    return;
+  }
+  if (lastRefresh == 0 || millis() - lastRefresh > 24UL * 3600UL * 1000UL) {
+    lastRefresh = millis();
+    refreshToken();
+  }
+  if (!greeted) { greeted = true; speak("Hi, I'm Pax. Talk to me from your phone."); }
+  setMsg("Ready on " + WiFi.SSID());
+
+  // ---- anything you said on the phone?
   if (millis() - lastPoll < POLL_MS) { delay(20); return; }
   lastPoll = millis();
-
   long id;
   String heard;
   if (!nextMessage(id, heard)) return;
   Serial.printf("You said: %s\n", heard.c_str());
+  setMsg("Thinking...");
   digitalWrite(LED_PIN, LOW);
   String reply = askPax(heard);
+  if (!reply.length()) return;
   sendReply(id, reply);        // so the phone can show it too
+  setMsg("Talking");
   speak(reply);
+  setMsg("Ready on " + WiFi.SSID());
   lastPoll = millis();
 }

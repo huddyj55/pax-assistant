@@ -62,3 +62,16 @@ revoke all on function public.pax_speaker_send(text, text), public.pax_speaker_n
   public.pax_speaker_done(text, bigint, text), public.pax_speaker_get(text, bigint) from public;
 grant execute on function public.pax_speaker_send(text, text), public.pax_speaker_next(text),
   public.pax_speaker_done(text, bigint, text), public.pax_speaker_get(text, bigint) to anon, authenticated;
+
+-- app: give the speaker its own Pax login (same account), over Bluetooth.
+-- The speaker also calls this with its own login once a day so it never runs out.
+create or replace function public.pax_speaker_pair(p_token text)
+returns json language plpgsql security definer set search_path = '' as $$
+declare a uuid := public.pax_account(p_token); u text;
+begin
+  select username into u from public.pax_accounts where id = a;
+  delete from public.pax_sessions where account_id = a and expires_at < now();
+  return json_build_object('token', public.pax_new_session(a), 'username', u);
+end $$;
+revoke all on function public.pax_speaker_pair(text) from public;
+grant execute on function public.pax_speaker_pair(text) to anon, authenticated;

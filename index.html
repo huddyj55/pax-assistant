@@ -45,12 +45,24 @@
   .row button{border:0;border-radius:12px;background:var(--accent);color:#0b0b0d;font-weight:600;padding:0 16px;font-size:15px}
   .toggle{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--muted);margin-top:4px}
   .hidden{display:none!important}
+  #speakerBtn{color:var(--text);border-color:rgba(138,180,248,.35)}
+  #speakerView{margin-top:16px}
+  #speakerView h2{font-size:17px;margin:0 0 4px}
+  .muted{color:var(--muted);font-size:14px;line-height:1.45}
+  .stat{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);font-size:15px}
+  .stat span:last-child{text-align:right;color:var(--muted)}
+  .ok{color:#81c995!important}.bad{color:#f28b82!important}
+  .net{display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--line);font-size:15px}
+  .net button,.small{background:none;border:1px solid var(--line);color:var(--muted);border-radius:999px;padding:5px 12px;font-size:13px}
+  .btn2{width:100%;margin-top:10px;padding:12px;border-radius:14px;background:none;border:1px solid var(--line);color:var(--text);font-size:15px}
+  .sub{font-size:13px;color:var(--muted);margin:16px 0 2px;text-transform:uppercase;letter-spacing:.06em}
 </style>
 </head>
 <body>
 <header>
   <img src="logo.png" alt="">
   <h1>Pax Assistant</h1>
+  <button id="speakerBtn" class="hidden">🔊 Speaker</button>
   <button id="signOut" class="hidden">Sign out</button>
 </header>
 
@@ -64,6 +76,38 @@
     <input id="pass" type="password" autocomplete="current-password">
     <button class="btn" id="loginBtn">Sign in</button>
     <div class="err" id="loginErr"></div>
+  </section>
+
+  <!-- speaker setup (Bluetooth) -->
+  <section id="speakerView" class="card hidden">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+      <h2>Pax Speaker</h2><button class="small" id="closeSpeaker">Done</button>
+    </div>
+    <div class="muted" id="spkIntro">Connect to your speaker over Bluetooth to give it Wi-Fi and sign it in. Keep your phone near it.</div>
+    <button class="btn" id="spkConnect">Connect to speaker</button>
+    <div class="err" id="spkErr"></div>
+
+    <div id="spkPanel" class="hidden">
+      <div class="stat"><span>Bluetooth</span><span id="spkBt" class="ok">Connected</span></div>
+      <div class="stat"><span>Wi-Fi</span><span id="spkWifi">…</span></div>
+      <div class="stat"><span>Pax account</span><span id="spkPax">…</span></div>
+      <div class="stat"><span>Speaker says</span><span id="spkMsg">…</span></div>
+
+      <div class="sub">Add Wi-Fi or a hotspot</div>
+      <label for="wName">Wi-Fi name</label>
+      <input id="wName" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Exactly as it shows on your phone">
+      <label for="wPass">Password</label>
+      <input id="wPass" type="password" placeholder="Wi-Fi password">
+      <label class="toggle" style="margin-top:8px"><input type="checkbox" id="wShow" style="width:auto"> Show password</label>
+      <button class="btn" id="wAdd">Add Wi-Fi</button>
+      <div class="muted" style="margin-top:8px">2.4 GHz only. iPhone hotspot: turn on <b>Maximize Compatibility</b>. Android hotspot: band <b>2.4 GHz</b>.</div>
+
+      <div class="sub">Saved Wi-Fi</div>
+      <div id="spkNets"><div class="muted">None yet</div></div>
+
+      <button class="btn2" id="spkPair">Sign speaker in as me</button>
+      <button class="btn2" id="spkTest">Test the voice</button>
+    </div>
   </section>
 
   <!-- talk -->
@@ -114,6 +158,8 @@ function show() {
   $('loginView').classList.toggle('hidden', inn);
   $('talkView').classList.toggle('hidden', !inn);
   $('signOut').classList.toggle('hidden', !inn);
+  $('speakerBtn').classList.toggle('hidden', !inn);
+  if (!inn) $('speakerView').classList.add('hidden');
 }
 async function doLogin() {
   $('loginErr').textContent = '';
@@ -123,7 +169,7 @@ async function doLogin() {
   try {
     const d = await rpc('pax_login', { p_username: username, p_password: password });
     if (!d || d.error || !d.token) throw new Error((d && d.error) || 'Sign-in failed');
-    token = d.token; store.set('pax_token', token);
+    token = d.token; store.set('pax_token', token); store.set('pax_user', d.username || username);
     $('pass').value = '';
     show();
   } catch (e) { $('loginErr').textContent = e.message; }
@@ -132,7 +178,7 @@ async function doLogin() {
 function signOut() {
   stopListening();
   if (token) rpc('pax_logout', { p_token: token }).catch(() => {});
-  token = null; store.set('pax_token', null); show();
+  token = null; store.set('pax_token', null); store.set('pax_user', null); show();
 }
 $('loginBtn').onclick = doLogin;
 $('pass').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
@@ -172,7 +218,7 @@ async function send(text) {
       if (!s) break;
       if (s.status === 'working' && !picked) { picked = true; body.textContent = 'Pax is thinking'; }
       if (s.status === 'done') { body.classList.remove('dots'); body.textContent = s.reply || '(no answer)'; return s.reply || ''; }
-      if (!picked && Date.now() - t0 > 12000) { body.classList.remove('dots'); body.textContent = "Your speaker didn't pick this up. Is the ESP32 plugged in and on Wi-Fi?"; return; }
+      if (!picked && Date.now() - t0 > 12000) { body.classList.remove('dots'); body.textContent = "Your speaker didn't pick this up. Tap 🔊 Speaker at the top to check its Wi-Fi."; return; }
     }
     body.classList.remove('dots'); body.textContent = "No answer yet. Pax may still say it on the speaker.";
   } catch (e) {
@@ -234,6 +280,138 @@ function startListening() {
 $('mic').onclick = () => { listening || wantListen ? stopListening() : startListening(); };
 $('handsFree').onchange = () => { store.set('pax_handsfree', $('handsFree').checked ? '1' : null); uiMic(); };
 $('handsFree').checked = store.get('pax_handsfree') === '1';
+
+// ---------- Pax Speaker over Bluetooth ----------
+const BT_SVC = '8a3f0001-6b2e-4c1a-9d3e-7a1f5c2b9e01';
+const BT_CMD = '8a3f0002-6b2e-4c1a-9d3e-7a1f5c2b9e01';
+const BT_STATUS = '8a3f0003-6b2e-4c1a-9d3e-7a1f5c2b9e01';
+let bt = { dev: null, cmd: null, st: null, status: null, paired: false };
+let btQueue = Promise.resolve();
+const btDo = fn => (btQueue = btQueue.then(fn, fn));   // one Bluetooth step at a time
+
+$('speakerBtn').onclick = () => {
+  $('speakerView').classList.toggle('hidden');
+  if (!navigator.bluetooth) {
+    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+    $('spkIntro').innerHTML = ios
+      ? "Safari on iPhone can't use Bluetooth from a web page. Get the free <b>Bluefy</b> browser app from the App Store and open this page in it."
+      : "This browser can't use Bluetooth. Open this page in <b>Chrome</b>.";
+    $('spkConnect').classList.add('hidden');
+  }
+};
+$('closeSpeaker').onclick = () => $('speakerView').classList.add('hidden');
+
+function spkErr(t) { $('spkErr').textContent = t || ''; }
+
+async function btConnect() {
+  spkErr('');
+  try {
+    const dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [BT_SVC] }], optionalServices: [BT_SVC] });
+    $('spkConnect').textContent = 'Connecting…';
+    dev.addEventListener('gattserverdisconnected', btGone);
+    const server = await dev.gatt.connect();
+    const svc = await server.getPrimaryService(BT_SVC);
+    bt.dev = dev;
+    bt.cmd = await svc.getCharacteristic(BT_CMD);
+    bt.st = await svc.getCharacteristic(BT_STATUS);
+    try {
+      await bt.st.startNotifications();
+      bt.st.addEventListener('characteristicvaluechanged', () => btDo(btRead));
+    } catch (e) { /* no live updates: we'll check every few seconds instead */ }
+    bt.paired = false;
+    $('spkPanel').classList.remove('hidden');
+    $('spkConnect').textContent = 'Reconnect';
+    $('spkBt').textContent = 'Connected'; $('spkBt').className = 'ok';
+    await btDo(btRead);
+  } catch (e) {
+    $('spkConnect').textContent = bt.dev && bt.dev.gatt.connected ? 'Reconnect' : 'Connect to speaker';
+    if (e && e.name === 'NotFoundError') return;              // closed the picker
+    spkErr("Couldn't connect: " + (e && e.message || e) + '. Is the speaker plugged in and close by?');
+  }
+}
+function btGone() {
+  $('spkBt').textContent = 'Not connected'; $('spkBt').className = 'bad';
+  $('spkConnect').textContent = 'Reconnect';
+}
+$('spkConnect').onclick = btConnect;
+
+async function btRead() {
+  if (!bt.st || !bt.dev || !bt.dev.gatt.connected) return;
+  try {
+    const v = await bt.st.readValue();
+    const s = JSON.parse(new TextDecoder().decode(v));
+    bt.status = s;
+    showStatus(s);
+    // sign the speaker in to the same Pax account as this phone, the first time
+    if (!bt.paired && token && (!s.pax || (store.get('pax_user') && s.user && s.user.toLowerCase() !== store.get('pax_user').toLowerCase()))) {
+      bt.paired = true;
+      pairSpeaker();
+    } else bt.paired = true;
+  } catch (e) { /* half-written status: the next update fixes it */ }
+}
+setInterval(() => { if (bt.dev && bt.dev.gatt.connected && !$('speakerView').classList.contains('hidden')) btDo(btRead); }, 4000);
+
+function showStatus(s) {
+  $('spkWifi').textContent = s.online ? 'On ' + s.wifi : 'Not connected';
+  $('spkWifi').className = s.online ? 'ok' : 'bad';
+  $('spkPax').textContent = s.pax ? 'Signed in' + (s.user ? ' as ' + s.user : '') : 'Not signed in';
+  $('spkPax').className = s.pax ? 'ok' : 'bad';
+  $('spkMsg').textContent = s.msg || '';
+  const box = $('spkNets'); box.innerHTML = '';
+  if (!s.nets || !s.nets.length) { box.innerHTML = '<div class="muted">None yet</div>'; return; }
+  for (const n of s.nets) {
+    const row = document.createElement('div'); row.className = 'net';
+    const name = document.createElement('span'); name.textContent = n + (s.online && n === s.wifi ? '  ✓' : '');
+    row.appendChild(name);
+    if (!/ \(in code\)$/.test(n)) {
+      const b = document.createElement('button'); b.textContent = 'Forget';
+      b.onclick = () => { if (confirmForget(n)) btSend({ forget: n }); };
+      row.appendChild(b);
+    }
+    box.appendChild(row);
+  }
+}
+function confirmForget(n) { return window.confirm('Forget "' + n + '"? The speaker restarts.'); }
+
+// send a command: JSON + newline, in small pieces so it works on every phone
+function btSend(obj) {
+  return btDo(async () => {
+    if (!bt.cmd || !bt.dev || !bt.dev.gatt.connected) { spkErr('Connect to the speaker first.'); return; }
+    const bytes = new TextEncoder().encode(JSON.stringify(obj) + '\n');
+    for (let i = 0; i < bytes.length; i += 20) {
+      const piece = bytes.slice(i, i + 20);
+      if (bt.cmd.writeValueWithResponse) await bt.cmd.writeValueWithResponse(piece);
+      else await bt.cmd.writeValue(piece);
+    }
+  }).catch(e => spkErr('Sending failed: ' + (e && e.message || e)));
+}
+
+async function pairSpeaker() {
+  spkErr('');
+  try {
+    const d = await rpc('pax_speaker_pair', { p_token: token });
+    if (!d || !d.token) throw new Error('no login came back');
+    if (d.username) store.set('pax_user', d.username);
+    await btSend({ pax: { token: d.token, user: d.username || '' } });
+    setTimeout(() => btDo(btRead), 2500);
+  } catch (e) { spkErr("Couldn't sign the speaker in: " + e.message); }
+}
+$('spkPair').onclick = pairSpeaker;
+$('spkTest').onclick = () => btSend({ test: true });
+
+$('wShow').onchange = () => { $('wPass').type = $('wShow').checked ? 'text' : 'password'; };
+$('wAdd').onclick = async () => {
+  const ssid = $('wName').value.trim(), pass = $('wPass').value;
+  if (!ssid) { spkErr('Type the Wi-Fi name.'); return; }
+  if (pass && pass.length < 8) { spkErr('Wi-Fi passwords are at least 8 characters. Check it.'); return; }
+  spkErr('');
+  $('wAdd').disabled = true; $('wAdd').textContent = 'Sending…';
+  await btSend({ wifi: { ssid, pass, now: !(bt.status && bt.status.online) } });
+  $('wName').value = ''; $('wPass').value = '';
+  $('wAdd').textContent = 'Added. Waiting for the speaker…';
+  setTimeout(() => { btDo(btRead); $('wAdd').disabled = false; $('wAdd').textContent = 'Add Wi-Fi'; }, 4000);
+  setTimeout(() => btDo(btRead), 16000);
+};
 
 show();
 </script>
