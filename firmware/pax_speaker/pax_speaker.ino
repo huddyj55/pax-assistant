@@ -55,7 +55,7 @@ const char* SUPABASE_URL = "https://qndffjoyewpnatlrpwub.supabase.co";
 const char* ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFuZGZmam95ZXdwbmF0bHJwd3ViIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTUxMzU4NTQsImV4cCI6MjExMDcxMTg1NH0.v7NiQVmI19_gkZcdNBTOrGFjodZp_7JburxxudoLE_w";
 
 const uint32_t POLL_MS = 1500;      // how often to check for new things you said
-const uint8_t  VOLUME  = 85;        // 0–100 (turn the HW-104 knob for the rest)
+const uint8_t  VOLUME  = 35;        // 0–100. Keep it low: too high overloads the HW-104 and crackles. Turn the amp's knob up instead.
 
 // ---------------- saved settings ----------------
 Preferences prefs;
@@ -4552,7 +4552,7 @@ SamData* samdata = nullptr;
 // ======================================================================
 //  Audio: SAM voice → 8-bit PWM on GPIO 3
 // ======================================================================
-// 128 = silence (middle) while talking. 78 kHz carrier is far above hearing.
+// 128 = silence (middle) while talking.
 // When Pax isn't talking the pin is switched off completely (held at 0 V), so the amp gets no
 // signal at all: that's what stops the hiss/static between answers.
 void pwmWrite(int duty) {
@@ -4567,9 +4567,9 @@ bool speakerIsOn = false;
 void speakerOn() {
   if (speakerIsOn) return;
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
-  ledcAttach(SPEAKER_PIN, 78125, 8);
+  ledcAttach(SPEAKER_PIN, 156250, 8);   // 156 kHz: far above hearing and away from the amp's own switching
 #else
-  ledcSetup(0, 78125, 8);
+  ledcSetup(0, 156250, 8);
   ledcAttachPin(SPEAKER_PIN, 0);
 #endif
   for (int d = 0; d <= 128; d++) { pwmWrite(d); delayMicroseconds(300); }   // slide up gently: no "pop"
@@ -4589,12 +4589,13 @@ void speakerOff() {
 }
 // SAM hands us one sound sample at a time, 22050 of them each second
 static int64_t sndStart = 0, sndCount = 0;
-static int sndPrev = 128;
+static int sndPrev = 128, sndPrev2 = 128;
 void samSample(void *, unsigned char b) {
   int64_t due = sndStart + (sndCount * 1000000LL) / 22050;
   while (esp_timer_get_time() < due) { }
   sndCount++;
-  int smooth = ((int)b + sndPrev) / 2;   // average with the last sample: takes the harsh fizz off
+  int smooth = ((int)b + 2 * sndPrev + sndPrev2) / 4;   // gentle smoothing: takes the harsh fizz off
+  sndPrev2 = sndPrev;
   sndPrev = b;
   int duty = 128 + ((smooth - 128) * VOLUME) / 100;
   if (duty < 0) duty = 0;
@@ -4617,7 +4618,7 @@ bool samSay(const char *str) {
   bool ok = false;
   if (TextToPhonemes(input)) {
     SetInput(input);
-    sndStart = esp_timer_get_time(); sndCount = 0; sndPrev = 128;
+    sndStart = esp_timer_get_time(); sndCount = 0; sndPrev = 128; sndPrev2 = 128;
     ok = SAMMain(samSample, nullptr);
   }
   delete samdata;

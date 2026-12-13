@@ -29,6 +29,9 @@ Speaker → HW-104 **L+ / L−** speaker output. Don't connect either speaker wi
 It smooths the PWM into a sound wave. Without it the voice still works but sounds hissier.
 Turn the HW-104's knob down at first: the ESP32's signal is louder than the amp expects.
 
+**If it sounds crackly or distorted:** the ESP32's signal is too strong for the HW-104. Lower `VOLUME` at the top of the code (it's 35) and turn the amp's knob up instead.
+A **10 kΩ resistor** in place of the 1 kΩ one also tones the signal down.
+
 **If the speaker has static or buzzing:**
 - Use the filter above. It makes the biggest difference.
 - Put a **100–470 µF capacitor** across the HW-104's power pins (+ to 5V, − to GND), close to the amp. That soaks up the ticking the Wi-Fi makes on the power line.
