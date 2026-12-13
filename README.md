@@ -29,6 +29,12 @@ Speaker → HW-104 **L+ / L−** speaker output. Don't connect either speaker wi
 It smooths the PWM into a sound wave. Without it the voice still works but sounds hissier.
 Turn the HW-104's knob down at first: the ESP32's signal is louder than the amp expects.
 
+**If the speaker has static or buzzing:**
+- Use the filter above. It makes the biggest difference.
+- Put a **100–470 µF capacitor** across the HW-104's power pins (+ to 5V, − to GND), close to the amp. That soaks up the ticking the Wi-Fi makes on the power line.
+- Keep the audio wire from GPIO 3 short, and away from the ESP32's antenna (the end of the board).
+- The code switches the speaker pin fully off when Pax isn't talking, so there should be silence between answers.
+
 ## 2. Flash the ESP32-C3
 
 **Arduino IDE**
@@ -40,7 +46,13 @@ Turn the HW-104's knob down at first: the ESP32's signal is louder than the amp 
 
 **PlatformIO:** open the `firmware` folder and press Upload (`platformio.ini` is already set up).
 
-## 3. Set it up (no passwords in the code)
+## 3. Set it up
+
+**Easiest:** at the top of `pax_speaker.ino`, type your Wi-Fi networks (home, phone hotspot, more if you want) and your Pax username and password. It joins whichever network it can find, and switches when one goes away. Don't upload that filled-in copy to GitHub.
+
+Phone hotspots: on iPhone turn on **Maximize Compatibility**; on Android set the hotspot band to **2.4 GHz**.
+
+**Or use the setup page:**
 
 1. On first boot the ESP32 makes a Wi-Fi network called **Pax-Setup** (the blue LED blinks).
 2. Join it on your phone, go to **http://192.168.4.1**.

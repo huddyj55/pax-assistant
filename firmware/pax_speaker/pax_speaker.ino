@@ -17,18 +17,24 @@
 #include <HTTPClient.h>
 #include <WebServer.h>
 #include <DNSServer.h>
+#include <WiFiMulti.h>
 #include <Preferences.h>
 #include <ArduinoJson.h>
 
 // ================= TYPE YOUR INFO HERE =================
-// Your home Wi-Fi (must be 2.4 GHz) and your Pax account.
-// Fill these in and the ESP32 connects by itself (no Pax-Setup step).
-// Leave them as "" to use the Pax-Setup Wi-Fi page instead.
+// Your Wi-Fi networks: home, your phone's hotspot, a friend's house... add as many as you want.
+// It joins whichever one it can find (the strongest one if it finds more than one),
+// and switches by itself when one goes away. Must be 2.4 GHz.
 // Don't upload your filled-in copy to GitHub (it would show your passwords).
-const char* MY_WIFI_NAME     = "";
-const char* MY_WIFI_PASSWORD = "";
+const char* MY_WIFI[][2] = {
+  { "", "" },   // { "home wifi name",  "password" }
+  { "", "" },   // { "phone hotspot",   "password" }
+  { "", "" },   // { "another wifi",    "password" }
+};
 const char* MY_PAX_USERNAME  = "";
 const char* MY_PAX_PASSWORD  = "";
+// If it can't find any of these, it makes a "Pax-Setup" Wi-Fi for 3 minutes so you can
+// add a new network from your phone, then it tries again.
 // ========================================================
 
 // ---------------- pins ----------------
@@ -4539,7 +4545,9 @@ SamData* samdata = nullptr;
 // ======================================================================
 //  Audio: SAM voice → 8-bit PWM on GPIO 3
 // ======================================================================
-// 128 = silence (middle). 78 kHz carrier is far above hearing.
+// 128 = silence (middle) while talking. 78 kHz carrier is far above hearing.
+// When Pax isn't talking the pin is switched off completely (held at 0 V), so the amp gets no
+// signal at all: that's what stops the hiss/static between answers.
 void pwmWrite(int duty) {
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
   ledcWrite(SPEAKER_PIN, duty);
@@ -4548,22 +4556,40 @@ void pwmWrite(int duty) {
 #endif
 }
 
-void pwmBegin() {
+bool speakerIsOn = false;
+void speakerOn() {
+  if (speakerIsOn) return;
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
   ledcAttach(SPEAKER_PIN, 78125, 8);
 #else
   ledcSetup(0, 78125, 8);
   ledcAttachPin(SPEAKER_PIN, 0);
 #endif
-  pwmWrite(128);
+  for (int d = 0; d <= 128; d++) { pwmWrite(d); delayMicroseconds(300); }   // slide up gently: no "pop"
+  speakerIsOn = true;
+}
+void speakerOff() {
+  if (!speakerIsOn) { pinMode(SPEAKER_PIN, OUTPUT); digitalWrite(SPEAKER_PIN, LOW); return; }
+  for (int d = 128; d >= 0; d--) { pwmWrite(d); delayMicroseconds(300); }   // slide down gently: no "pop"
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcDetach(SPEAKER_PIN);
+#else
+  ledcDetachPin(SPEAKER_PIN);
+#endif
+  pinMode(SPEAKER_PIN, OUTPUT);
+  digitalWrite(SPEAKER_PIN, LOW);
+  speakerIsOn = false;
 }
 // SAM hands us one sound sample at a time, 22050 of them each second
 static int64_t sndStart = 0, sndCount = 0;
+static int sndPrev = 128;
 void samSample(void *, unsigned char b) {
   int64_t due = sndStart + (sndCount * 1000000LL) / 22050;
   while (esp_timer_get_time() < due) { }
   sndCount++;
-  int duty = 128 + (((int)b - 128) * VOLUME) / 100;
+  int smooth = ((int)b + sndPrev) / 2;   // average with the last sample: takes the harsh fizz off
+  sndPrev = b;
+  int duty = 128 + ((smooth - 128) * VOLUME) / 100;
   if (duty < 0) duty = 0;
   if (duty > 255) duty = 255;
   pwmWrite(duty);
@@ -4584,7 +4610,7 @@ bool samSay(const char *str) {
   bool ok = false;
   if (TextToPhonemes(input)) {
     SetInput(input);
-    sndStart = esp_timer_get_time(); sndCount = 0;
+    sndStart = esp_timer_get_time(); sndCount = 0; sndPrev = 128;
     ok = SAMMain(samSample, nullptr);
   }
   delete samdata;
@@ -4623,6 +4649,7 @@ void speak(const String& text) {
   if (t.length() > 500) t = t.substring(0, 500);
   Serial.printf("Pax says: %s\n", t.c_str());
   digitalWrite(LED_PIN, LOW);
+  speakerOn();
   const int MAXC = 80;
   int start = 0;
   while (start < (int)t.length()) {
@@ -4641,7 +4668,7 @@ void speak(const String& text) {
     }
     start = end;
   }
-  pwmWrite(128);
+  speakerOff();
   digitalWrite(LED_PIN, HIGH);
 }
 
@@ -4657,7 +4684,8 @@ String htmlEscape(const String& s) {
   return o;
 }
 
-void runSetupPortal() {
+// timeoutMs = 0 means wait until something is saved. Either way it restarts at the end.
+void runSetupPortal(uint32_t timeoutMs = 0) {
   Serial.println("Starting setup Wi-Fi: Pax-Setup  →  http://192.168.4.1");
   WiFi.mode(WIFI_AP);
   WiFi.softAP("Pax-Setup");
@@ -4700,13 +4728,14 @@ void runSetupPortal() {
     server.send(302, "text/plain", "");
   });
 
-  uint32_t blink = 0;
-  while (!saved) {
+  uint32_t blink = 0, started = millis();
+  while (!saved && (timeoutMs == 0 || millis() - started < timeoutMs)) {
     dns.processNextRequest();
     server.handleClient();
     if (millis() - blink > 300) { blink = millis(); digitalWrite(LED_PIN, !digitalRead(LED_PIN)); }
     delay(2);
   }
+  if (!saved) Serial.println("Setup timed out: trying the Wi-Fi networks again.");
   delay(1500);
   ESP.restart();
 }
@@ -4824,6 +4853,34 @@ void sendReply(long id, const String& reply) {
 }
 
 // ======================================================================
+//  Wi-Fi: every network typed in the code + the one saved from the setup page
+// ======================================================================
+WiFiMulti wifiMulti;
+int knownNetworks = 0;
+
+void addNetworks() {
+  for (auto& n : MY_WIFI) {
+    if (n[0] && strlen(n[0])) { wifiMulti.addAP(n[0], n[1]); knownNetworks++; Serial.printf("Known Wi-Fi: %s\n", n[0]); }
+  }
+  if (wifiSsid.length()) { wifiMulti.addAP(wifiSsid.c_str(), wifiPass.c_str()); knownNetworks++; Serial.printf("Known Wi-Fi (setup page): %s\n", wifiSsid.c_str()); }
+}
+
+// try for up to `ms` to join any known network
+bool joinWifi(uint32_t ms) {
+  uint32_t t = millis();
+  while (millis() - t < ms) {
+    if (wifiMulti.run(8000) == WL_CONNECTED) {
+      WiFi.setTxPower(WIFI_POWER_8_5dBm);   // ESP32-C3 Super Mini fix: its antenna drops out at full power
+      Serial.printf("Wi-Fi OK: %s  (%s)\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
+      return true;
+    }
+    digitalWrite(LED_PIN, !digitalRead(LED_PIN));
+    Serial.print('.');
+  }
+  return false;
+}
+
+// ======================================================================
 void setup() {
   Serial.begin(115200);
   pinMode(LED_PIN, OUTPUT);
@@ -4831,7 +4888,7 @@ void setup() {
   pinMode(BOOT_PIN, INPUT_PULLUP);
   delay(300);
 
-  pwmBegin();
+  speakerOff();            // quiet until Pax has something to say
   disableCore0WDT();       // speaking keeps the CPU busy; don't let the watchdog reset it mid-sentence
 
   prefs.begin("paxspk", false);
@@ -4847,31 +4904,25 @@ void setup() {
   paxPass  = prefs.getString("ppass", "");
   token    = prefs.getString("token", "");
 
-  // info typed into the code wins over the setup page
-  if (strlen(MY_WIFI_NAME)) { wifiSsid = MY_WIFI_NAME; wifiPass = MY_WIFI_PASSWORD; }
+  // Pax login typed into the code wins over the setup page
   if (strlen(MY_PAX_USERNAME)) {
     if (paxUser != MY_PAX_USERNAME) { token = ""; prefs.remove("token"); }
     paxUser = MY_PAX_USERNAME; paxPass = MY_PAX_PASSWORD;
   }
 
-  if (wifiSsid.isEmpty() || paxUser.isEmpty() || paxPass.isEmpty()) runSetupPortal();
-
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
-  WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
-  WiFi.setTxPower(WIFI_POWER_8_5dBm);   // ESP32-C3 Super Mini fix: its antenna drops out at full power
-  Serial.printf("Connecting to %s", wifiSsid.c_str());
-  uint32_t t = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t < 20000) { delay(300); Serial.print('.'); digitalWrite(LED_PIN, !digitalRead(LED_PIN)); }
-  Serial.println();
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("Couldn't join Wi-Fi. Check the name and password (2.4 GHz only).");
-    if (strlen(MY_WIFI_NAME)) { speak("I can't find your wifi. Check the name and password in my code."); delay(5000); ESP.restart(); }
-    speak("I can't find your wifi. Join Pax setup on your phone.");
-    runSetupPortal();
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);
+  addNetworks();
+  if (knownNetworks == 0 || paxUser.isEmpty() || paxPass.isEmpty()) runSetupPortal();
+
+  Serial.print("Looking for Wi-Fi");
+  if (!joinWifi(40000)) {
+    Serial.println("\nCouldn't find any of my Wi-Fi networks.");
+    speak("I can't find any wifi I know. Join Pax setup on your phone to add one.");
+    runSetupPortal(180000);   // 3 minutes, then it restarts and looks again
   }
   digitalWrite(LED_PIN, HIGH);
-  Serial.printf("Wi-Fi OK: %s\n", WiFi.localIP().toString().c_str());
 
   tls.setInsecure();   // see README: skips checking the server's certificate
   if (token.isEmpty() && !login()) {
@@ -4884,7 +4935,12 @@ void setup() {
 
 void loop() {
   static uint32_t lastPoll = 0;
-  if (WiFi.status() != WL_CONNECTED) { WiFi.reconnect(); delay(2000); return; }
+  if (WiFi.status() != WL_CONNECTED) {
+    // lost it (left home, hotspot turned off...): find any known network again
+    Serial.print("Wi-Fi lost, looking");
+    if (!joinWifi(15000)) Serial.println(" still nothing");
+    return;
+  }
   if (millis() - lastPoll < POLL_MS) { delay(20); return; }
   lastPoll = millis();
 
