@@ -46,17 +46,22 @@ Turn the HW-104's knob down at first: the ESP32's signal is louder than the amp 
 
 **PlatformIO:** open the `firmware` folder and press Upload (`platformio.ini` is already set up).
 
-## 3. Connect it (from the app)
+## 3. Connect it
 
-1. Plug in the speaker. It says *"Open the Pax app on your phone to connect me to wifi."*
-2. On your phone open **https://huddyj55.github.io/pax-assistant/** and sign in.
-3. Tap **🔊 Speaker** → **Connect to speaker** → pick **Pax Speaker** (Bluetooth).
-   It signs the speaker in to your Pax account by itself.
-4. Type a Wi-Fi name and password → **Add Wi-Fi**. Add your phone's hotspot the same way.
-   The speaker remembers up to 10 networks and joins whichever one it finds.
+**First time (any phone, iPhone too):**
+1. Plug in the speaker. It says *"On your phone, join the wifi called Pax setup."*
+2. On your phone: **Settings → Wi-Fi → Pax-Setup**. A page pops up by itself.
+3. Tap your Wi-Fi (or type it), type its password and your **Pax username and password**. Tap **Save**. Stay on the page until it says Saved.
+4. It restarts, joins your Wi-Fi and says *"Hi, I'm Pax."* (It uses your Pax password once to sign in, then deletes it.)
 
-- Bluetooth from a web page works in **Chrome on Android**. On **iPhone**, use the free **Bluefy** browser app (Safari can't do it).
+**Add more Wi-Fi later (hotspots too):** in the app tap **🔊 Speaker** → type the Wi-Fi → **Add Wi-Fi**.
+It's saved to your Pax account; the speaker downloads it within a minute while it's online and remembers it.
+So add your phone's hotspot while the speaker is at home, and it can use it when you take it out.
+The 🔊 Speaker panel also shows if the speaker is online and which Wi-Fi it's on.
+
+- If the speaker can't find any Wi-Fi it knows for a minute, it turns **Pax-Setup** back on (for 5 minutes, then looks again).
 - Hotspots must be 2.4 GHz: iPhone → turn on **Maximize Compatibility**; Android → hotspot band **2.4 GHz**.
+- Android (Chrome) can also connect over Bluetooth in the 🔊 Speaker panel.
 - You can also type Wi-Fi networks (and a Pax login) at the top of `pax_speaker.ino`. Don't upload that filled-in copy to GitHub.
 - To forget everything: hold **BOOT** while plugging it in (keep holding ~3 seconds).
 
@@ -80,5 +85,5 @@ Open **https://huddyj55.github.io/pax-assistant/** on your phone and tap the mic
 - The voice is **SAM**, a classic 1980s robot voice made right on the ESP32. Change speed/pitch in `samSay()`; volume is `VOLUME` at the top.
 - The ESP32 uses HTTPS but doesn't check the server's certificate (`setInsecure()`). That's normal for hobby boards, but someone who controls your network could pretend to be the server.
 - The speaker gets its own Pax login from the app (no password stored) and swaps it for a fresh one every day, so it doesn't run out.
-- Saved Wi-Fi passwords are stored on the ESP32 only.
+- Wi-Fi you add in the app is stored in your Pax account (Supabase) so the speaker can download it, and on the ESP32.
 - **When you get a mic:** an I2S mic (like an INMP441) can record on the ESP32 and send the audio to the Pax servers for speech-to-text. The rest stays the same.

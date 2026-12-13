@@ -75,3 +75,23 @@ begin
 end $$;
 revoke all on function public.pax_speaker_pair(text) from public;
 grant execute on function public.pax_speaker_pair(text) to anon, authenticated;
+
+-- Speaker Wi-Fi list kept in the Pax account: the app adds networks, the speaker downloads them.
+create table if not exists public.pax_speaker_wifi (
+  account_id uuid not null references public.pax_accounts(id) on delete cascade,
+  ssid text not null,
+  pass text not null default '',
+  added_at timestamptz not null default now(),
+  primary key (account_id, ssid)
+);
+alter table public.pax_speaker_wifi enable row level security;
+revoke all on public.pax_speaker_wifi from anon, authenticated;
+create table if not exists public.pax_speaker_seen (
+  account_id uuid primary key references public.pax_accounts(id) on delete cascade,
+  seen_at timestamptz not null default now(),
+  wifi text
+);
+alter table public.pax_speaker_seen enable row level security;
+revoke all on public.pax_speaker_seen from anon, authenticated;
+-- functions: pax_speaker_wifi_add(token, ssid, pass), pax_speaker_wifi_remove(token, ssid),
+-- pax_speaker_wifi_list(token, speaker_wifi default null)  (see the migration "pax_speaker_wifi")
