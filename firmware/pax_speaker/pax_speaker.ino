@@ -18,6 +18,9 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <WiFiMulti.h>
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  #include <ESP_I2S.h>
+#endif
 #include <WebServer.h>
 #include <DNSServer.h>
 #if ESP_ARDUINO_VERSION_MAJOR >= 4
@@ -63,6 +66,8 @@ String paxUser, paxPass, token;
 
 // conversation memory that pax-cloud hands back each time
 String ctxName, ctxTopic, ctxMore = "[]";
+
+void handleBle();   // defined further down
 
 // ======================================================================
 //  SAM speech synthesizer (built in, so no extra library is needed)
@@ -4550,11 +4555,22 @@ pos37485:
 SamData* samdata = nullptr;
 
 // ======================================================================
-//  Audio: SAM voice → 8-bit PWM on GPIO 3
+//  Audio out on GPIO 3 → HW-104 amp
+//  Uses the ESP32's built-in audio hardware (PDM) on pin 3: it plays by itself while the
+//  chip downloads more sound, so a real voice plays smoothly. If that can't start, it falls
+//  back to plain PWM on pin 3. Same pin, same wiring either way.
+//  When Pax isn't talking the pin is held at 0 V, so the amp gets no hiss between answers.
 // ======================================================================
-// 128 = silence (middle) while talking.
-// When Pax isn't talking the pin is switched off completely (held at 0 V), so the amp gets no
-// signal at all: that's what stops the hiss/static between answers.
+const uint32_t AUDIO_RATE = 22050;          // samples per second (the natural voice and SAM both use this)
+bool useI2S = true;                         // turns false by itself if the audio hardware won't start
+bool speakerIsOn = false;
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+I2SClass i2s;
+#endif
+static int16_t aBuf[256];
+static int aLen = 0;
+static int64_t pwmStart = 0, pwmCount = 0;
+
 void pwmWrite(int duty) {
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
   ledcWrite(SPEAKER_PIN, duty);
@@ -4563,44 +4579,88 @@ void pwmWrite(int duty) {
 #endif
 }
 
-bool speakerIsOn = false;
+void audioFlush() {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  if (useI2S && aLen) i2s.write((const uint8_t *)aBuf, aLen * sizeof(int16_t));   // waits while the hardware plays
+#endif
+  aLen = 0;
+}
+
+// one sound sample, -32768..32767 (VOLUME is applied here)
+void audioOut(int32_t s) {
+  s = (s * VOLUME) / 100;
+  if (s > 32767) s = 32767;
+  if (s < -32768) s = -32768;
+  if (useI2S) {
+    aBuf[aLen++] = (int16_t)s;
+    if (aLen == 256) audioFlush();
+    return;
+  }
+  // PWM fallback: keep time ourselves
+  int64_t due = pwmStart + (pwmCount * 1000000LL) / AUDIO_RATE;
+  while (esp_timer_get_time() < due) { }
+  pwmCount++;
+  pwmWrite(128 + (s >> 8));
+}
+
 void speakerOn() {
   if (speakerIsOn) return;
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
+  if (useI2S) {
+    i2s.setPinsPdmTx(-1, SPEAKER_PIN);        // no clock pin needed: the sound comes out on pin 3
+    if (i2s.begin(I2S_MODE_PDM_TX, AUDIO_RATE, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO)) {
+      speakerIsOn = true;
+      aLen = 0;
+      // pin was at 0 V (the lowest level): slide up to the middle gently, so there's no "pop"
+      for (int i = 0; i < 900; i++) { int32_t s = -32767 + (int32_t)i * 32767 / 900; aBuf[aLen++] = s; if (aLen == 256) audioFlush(); }
+      audioFlush();
+      return;
+    }
+    Serial.println("Audio hardware didn't start: using plain PWM on pin 3.");
+    useI2S = false;
+  }
   ledcAttach(SPEAKER_PIN, 156250, 8);   // 156 kHz: far above hearing and away from the amp's own switching
 #else
+  useI2S = false;
   ledcSetup(0, 156250, 8);
   ledcAttachPin(SPEAKER_PIN, 0);
 #endif
   for (int d = 0; d <= 128; d++) { pwmWrite(d); delayMicroseconds(300); }   // slide up gently: no "pop"
+  pwmStart = esp_timer_get_time(); pwmCount = 0;
   speakerIsOn = true;
 }
+
 void speakerOff() {
   if (!speakerIsOn) { pinMode(SPEAKER_PIN, OUTPUT); digitalWrite(SPEAKER_PIN, LOW); return; }
-  for (int d = 128; d >= 0; d--) { pwmWrite(d); delayMicroseconds(300); }   // slide down gently: no "pop"
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
-  ledcDetach(SPEAKER_PIN);
-#else
-  ledcDetachPin(SPEAKER_PIN);
+  if (useI2S) {
+    audioFlush();
+    for (int i = 900; i >= 0; i--) { int32_t s = -32767 + (int32_t)i * 32767 / 900; aBuf[aLen++] = s; if (aLen == 256) audioFlush(); }
+    audioFlush();
+    delay(120);                          // let the last bit play out
+    i2s.end();
+  } else
 #endif
+  {
+    for (int d = 128; d >= 0; d--) { pwmWrite(d); delayMicroseconds(300); }   // slide down gently: no "pop"
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+    ledcDetach(SPEAKER_PIN);
+#else
+    ledcDetachPin(SPEAKER_PIN);
+#endif
+  }
   pinMode(SPEAKER_PIN, OUTPUT);
   digitalWrite(SPEAKER_PIN, LOW);
   speakerIsOn = false;
 }
-// SAM hands us one sound sample at a time, 22050 of them each second
-static int64_t sndStart = 0, sndCount = 0;
+
+// ---------------- the robot voice (SAM): used when the phone isn't making the natural voice
 static int sndPrev = 128, sndPrev2 = 128;
 void samSample(void *, unsigned char b) {
-  int64_t due = sndStart + (sndCount * 1000000LL) / 22050;
-  while (esp_timer_get_time() < due) { }
-  sndCount++;
   int smooth = ((int)b + 2 * sndPrev + sndPrev2) / 4;   // gentle smoothing: takes the harsh fizz off
   sndPrev2 = sndPrev;
   sndPrev = b;
-  int duty = 128 + ((smooth - 128) * VOLUME) / 100;
-  if (duty < 0) duty = 0;
-  if (duty > 255) duty = 255;
-  pwmWrite(duty);
+  audioOut((smooth - 128) * 256);
 }
 
 // say up to ~250 plain characters with SAM (same steps as the ESP8266SAM library)
@@ -4618,14 +4678,56 @@ bool samSay(const char *str) {
   bool ok = false;
   if (TextToPhonemes(input)) {
     SetInput(input);
-    sndStart = esp_timer_get_time(); sndCount = 0; sndPrev = 128; sndPrev2 = 128;
+    sndPrev = 128; sndPrev2 = 128;
+    if (!useI2S) { pwmStart = esp_timer_get_time(); pwmCount = 0; }
     ok = SAMMain(samSample, nullptr);
   }
+  audioFlush();
   delete samdata;
   samdata = nullptr;
-  pwmWrite(128);
   return ok;
 }
+
+// ---------------- the natural voice made by the phone: 8-bit mu-law, 22050 Hz, sent as base64
+int16_t ulawToPcm(uint8_t u) {
+  u = ~u;
+  int t = ((u & 0x0F) << 3) + 0x84;
+  t <<= (u & 0x70) >> 4;
+  return (u & 0x80) ? (0x84 - t) : (t - 0x84);
+}
+
+// receives the download a piece at a time, turns base64 → mu-law → sound, and plays it
+class VoiceSink : public Stream {
+public:
+  uint32_t played = 0;
+  size_t write(uint8_t c) override {
+    int v = val(c);
+    if (v < 0) return 1;                 // quotes and anything else that isn't base64
+    acc = (acc << 6) | v;
+    if (++n == 4) {
+      playByte((acc >> 16) & 0xFF); playByte((acc >> 8) & 0xFF); playByte(acc & 0xFF);
+      acc = 0; n = 0;
+    }
+    return 1;
+  }
+  size_t write(const uint8_t *b, size_t len) override { for (size_t i = 0; i < len; i++) write(b[i]); return len; }
+  int available() override { return 0; }
+  int read() override { return -1; }
+  int peek() override { return -1; }
+  void flush() override {}
+private:
+  uint32_t acc = 0;
+  int n = 0;
+  static int val(uint8_t c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;                           // '=' padding: the last bytes are already out
+  }
+  void playByte(uint8_t u) { audioOut(ulawToPcm(u)); played++; }
+};
 
 // SAM only understands plain letters, numbers and simple punctuation
 String cleanForSpeech(const String& in) {
@@ -4926,7 +5028,7 @@ bool handleSignedOut() {
 }
 
 // ask the mailbox if the phone heard anything. returns true and fills id/text if so
-bool nextMessage(long& id, String& text) {
+bool nextMessage(long& id, String& text, bool& voice) {
   JsonDocument req;
   req["p_token"] = token;
   String body, resp;
@@ -4938,6 +5040,7 @@ bool nextMessage(long& id, String& text) {
   if (deserializeJson(doc, resp) || doc.isNull() || !doc["id"].is<long>()) return false;
   id = doc["id"].as<long>();
   text = doc["text"].as<String>();
+  voice = doc["voice"] | false;
   return text.length() > 0;
 }
 
@@ -4982,6 +5085,56 @@ String askPax(const String& text) {
     Serial.printf("pax-cloud %d: %s\n", code, resp.substring(0, 200).c_str());
   }
   return "Sorry, I couldn't reach my brain.";
+}
+
+// the phone makes the natural voice after it sees Pax's answer. Wait for it:
+// true = it's ready to download, false = use the robot voice
+bool waitForVoice(long id) {
+  uint32_t t0 = millis();
+  bool making = false;
+  while (true) {
+    uint32_t waited = millis() - t0;
+    if (!making && waited > 9000) { Serial.println("Phone didn't start the voice: robot voice."); return false; }
+    if (waited > 45000) { Serial.println("Voice took too long: robot voice."); return false; }
+    JsonDocument req; req["p_token"] = token; req["p_id"] = id;
+    String body, resp; serializeJson(req, body);
+    int code = postJson("/rest/v1/rpc/pax_speaker_audio_state", body, resp);
+    JsonDocument d;
+    if (code == 200 && !deserializeJson(d, resp)) {
+      String st = d["state"] | "none";
+      if (st == "ready" && (d["bytes"] | 0) > 0) return true;
+      if (st == "failed") { Serial.println("Phone couldn't make the voice: robot voice."); return false; }
+      if (st == "making" && !making) { making = true; setMsg("Phone is making the voice..."); }
+    }
+    handleBle();
+    delay(350);
+  }
+}
+
+// download the phone's voice and play it as it arrives
+bool playVoice(long id) {
+  JsonDocument req; req["p_token"] = token; req["p_id"] = id;
+  String body; serializeJson(req, body);
+  HTTPClient http;
+  http.setReuse(false);
+  http.setTimeout(20000);
+  http.setConnectTimeout(10000);
+  if (!http.begin(tls, String(SUPABASE_URL) + "/rest/v1/rpc/pax_speaker_audio_get")) return false;
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("apikey", ANON_KEY);
+  http.addHeader("Authorization", String("Bearer ") + ANON_KEY);
+  int code = http.POST(body);
+  if (code != 200) { Serial.printf("voice download %d\n", code); http.end(); return false; }
+  VoiceSink sink;
+  digitalWrite(LED_PIN, LOW);
+  speakerOn();
+  http.writeToStream(&sink);
+  audioFlush();
+  speakerOff();
+  digitalWrite(LED_PIN, HIGH);
+  http.end();
+  Serial.printf("Played the natural voice (%.1f s)\n", sink.played / (float)AUDIO_RATE);
+  return sink.played > AUDIO_RATE / 4;
 }
 
 void sendReply(long id, const String& reply) {
@@ -5342,15 +5495,17 @@ void loop() {
   lastPoll = millis();
   long id;
   String heard;
-  if (!nextMessage(id, heard)) return;
+  bool voice = false;
+  if (!nextMessage(id, heard, voice)) return;
   Serial.printf("You said: %s\n", heard.c_str());
   setMsg("Thinking...");
   digitalWrite(LED_PIN, LOW);
   String reply = askPax(heard);
   if (!reply.length()) return;
-  sendReply(id, reply);        // so the phone can show it too
-  setMsg("Talking");
-  speak(reply);
+  sendReply(id, reply);        // so the phone can show it too (and make the natural voice)
+  bool spoke = false;
+  if (voice && waitForVoice(id)) { setMsg("Talking"); spoke = playVoice(id); }
+  if (!spoke) { setMsg("Talking"); speak(reply); }
   setMsg("Ready on " + WiFi.SSID());
   lastPoll = millis();
 }

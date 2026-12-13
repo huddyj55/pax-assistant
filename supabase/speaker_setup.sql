@@ -95,3 +95,10 @@ alter table public.pax_speaker_seen enable row level security;
 revoke all on public.pax_speaker_seen from anon, authenticated;
 -- functions: pax_speaker_wifi_add(token, ssid, pass), pax_speaker_wifi_remove(token, ssid),
 -- pax_speaker_wifi_list(token, speaker_wifi default null)  (see the migration "pax_speaker_wifi")
+
+-- Natural voice: the phone makes it, the speaker downloads and plays it.
+-- pax_speaker_msgs: + voice (phone will make the voice), + voice_state (none | making | ready | failed)
+-- pax_speaker_audio(msg_id, account_id, audio bytea): 8-bit mu-law, 22050 Hz mono
+-- functions: pax_speaker_send(token, text, voice default false), pax_speaker_voice_state(token, id, state),
+--            pax_speaker_audio_put(token, id, base64), pax_speaker_audio_state(token, id), pax_speaker_audio_get(token, id)
+-- (see the migration "pax_speaker_natural_voice")

@@ -68,6 +68,15 @@ The 🔊 Speaker panel also shows if the speaker is online and which Wi-Fi it's 
 - You can also type Wi-Fi networks (and a Pax login) at the top of `pax_speaker.ino`. Don't upload that filled-in copy to GitHub.
 - To forget everything: hold **BOOT** while plugging it in (keep holding ~3 seconds).
 
+## Natural human voice
+
+In the app: **🔊 Speaker → Voice → Natural human voice** (pick a voice; *Hear it on this phone* to try it).
+Your **phone makes the voice** with Piper text-to-speech (free, runs in the page) and sends the sound to the speaker,
+which plays it on **pin 3** through the HW-104, using the ESP32's built-in audio hardware (PDM) for smooth sound.
+
+- First time: the voice downloads to your phone (about 60 MB, use Wi-Fi). After that it's saved.
+- Keep the Pax Assistant page open while Pax talks. If the phone doesn't send the voice, the speaker uses its robot voice.
+
 ## 4. Talk to it
 
 Open **https://huddyj55.github.io/pax-assistant/** on your phone and tap the mic.
@@ -80,6 +89,7 @@ Open **https://huddyj55.github.io/pax-assistant/** on your phone and tap the mic
 | Path | What it is |
 |------|------------|
 | `index.html` | the phone mic page (served by GitHub Pages) |
+| `voice/` | the voice program the phone uses for the natural voice (see `voice/README.md`) |
 | `firmware/pax_speaker/pax_speaker.ino` | ESP32-C3 code |
 | `firmware/platformio.ini` | PlatformIO build settings |
 | `supabase/speaker_setup.sql` | the mailbox and speaker sign-in functions on the Pax Supabase project |

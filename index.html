@@ -56,6 +56,10 @@
   .net button,.small{background:none;border:1px solid var(--line);color:var(--muted);border-radius:999px;padding:5px 12px;font-size:13px}
   .btn2{width:100%;margin-top:10px;padding:12px;border-radius:14px;background:none;border:1px solid var(--line);color:var(--text);font-size:15px}
   .sub{font-size:13px;color:var(--muted);margin:16px 0 2px;text-transform:uppercase;letter-spacing:.06em}
+  select{width:100%;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:#0f0f12;color:var(--text);font-size:16px;margin-top:8px}
+  .bar{height:8px;border-radius:99px;background:#26262b;overflow:hidden;margin-top:10px}
+  .bar>div{height:100%;width:0;background:var(--accent);transition:width .2s}
+  .vnote{font-size:12px;color:var(--muted);margin-top:6px}
 </style>
 </head>
 <body>
@@ -84,6 +88,20 @@
       <h2>Pax Speaker</h2><button class="small" id="closeSpeaker">Done</button>
     </div>
     <div class="stat"><span>Speaker</span><span id="spkSeen">Checking…</span></div>
+
+    <div class="sub">Voice</div>
+    <label class="toggle" style="margin-top:8px;color:var(--text);font-size:15px"><input type="checkbox" id="natOn" style="width:auto"> Natural human voice</label>
+    <select id="natVoice">
+      <option value="en_US-lessac-medium">Lessac (woman)</option>
+      <option value="en_US-amy-medium">Amy (woman)</option>
+      <option value="en_US-hfc_female-medium">Hannah (woman)</option>
+      <option value="en_US-ryan-medium">Ryan (man)</option>
+      <option value="en_US-joe-medium">Joe (man)</option>
+      <option value="en_US-hfc_male-medium">Hank (man)</option>
+    </select>
+    <div id="natProg" class="hidden"><div class="bar"><div id="natBar"></div></div><div class="vnote" id="natPct"></div></div>
+    <button class="btn2" id="natPreview">Hear it on this phone</button>
+    <div class="muted" style="margin-top:8px">Your phone makes the voice and sends it to the speaker (pin 3). The first time, it downloads the voice: about 60 MB, so use Wi-Fi. Keep this page open while Pax talks. Without it, the speaker uses its robot voice.</div>
 
     <div class="sub">Add Wi-Fi or a hotspot</div>
     <label for="wName">Wi-Fi name</label>
@@ -205,6 +223,7 @@ function note(text) { const el = document.createElement('div'); el.className = '
 
 // ---------- send to the speaker (through the Pax servers) ----------
 let busy = 0;
+let lastTalkMs = 0;
 async function send(text) {
   text = String(text || '').trim();
   if (!text) return;
@@ -214,7 +233,8 @@ async function send(text) {
   body.textContent = 'Sending to your speaker'; body.classList.add('dots');
   busy++;
   try {
-    const id = await rpc('pax_speaker_send', { p_token: token, p_text: text });
+    const natural = $('natOn').checked;
+    const id = await rpc('pax_speaker_send', { p_token: token, p_text: text, p_voice: natural });
     const t0 = Date.now();
     let picked = false;
     while (Date.now() - t0 < 90000) {
@@ -222,7 +242,20 @@ async function send(text) {
       const s = await rpc('pax_speaker_get', { p_token: token, p_id: id });
       if (!s) break;
       if (s.status === 'working' && !picked) { picked = true; body.textContent = 'Pax is thinking'; }
-      if (s.status === 'done') { body.classList.remove('dots'); body.textContent = s.reply || '(no answer)'; return s.reply || ''; }
+      if (s.status === 'done') {
+        body.classList.remove('dots'); body.textContent = s.reply || '(no answer)';
+        lastTalkMs = 0;
+        if (natural && s.reply) {
+          const vn = document.createElement('div'); vn.className = 'vnote'; vn.textContent = '🔊 Making the voice…';
+          bubble.appendChild(vn);
+          try {
+            const secs = await voiceToSpeaker(id, s.reply, p => { vn.textContent = p; });
+            vn.textContent = '🔊 Sent to the speaker';
+            lastTalkMs = secs * 1000 + 4000;
+          } catch (e) { vn.textContent = '🔊 Natural voice failed (' + e.message + '). The speaker uses its robot voice.'; }
+        }
+        return s.reply || '';
+      }
       if (!picked && Date.now() - t0 > 12000) { body.classList.remove('dots'); body.textContent = "Your speaker didn't pick this up. Tap 🔊 Speaker at the top to check its Wi-Fi."; return; }
     }
     body.classList.remove('dots'); body.textContent = "No answer yet. Pax may still say it on the speaker.";
@@ -275,7 +308,7 @@ function startListening() {
     send(said).then(reply => {
       if (!again || !wantListen || !token) return;
       // don't listen while Pax is talking on the speaker, or the mic hears Pax and sends it back
-      const talkMs = Math.min(40000, 1500 + String(reply || '').length * 75);
+      const talkMs = Math.max(lastTalkMs, Math.min(40000, 1500 + String(reply || '').length * 75));
       $('hint').textContent = 'Waiting for Pax to finish talking…';
       setTimeout(() => { if (wantListen && token) startListening(); }, talkMs);
     });
@@ -426,6 +459,139 @@ async function pairSpeaker() {
 }
 $('spkPair').onclick = pairSpeaker;
 $('spkTest').onclick = () => btSend({ test: true });
+
+// ---------- Natural voice: made on this phone with Piper, sent to the speaker ----------
+const VOICE_BASE = new URL('voice/', location.href).href;
+let ttsMod = null, ttsSession = null, ttsVoice = null, ttsLoading = null;
+
+$('natOn').checked = store.get('pax_natural') === '1';
+$('natVoice').value = store.get('pax_voice') || 'en_US-lessac-medium';
+$('natOn').onchange = async () => {
+  store.set('pax_natural', $('natOn').checked ? '1' : null);
+  if ($('natOn').checked) { try { await getTts(); } catch (e) { spkErr("Couldn't load the voice: " + e.message); } }
+};
+$('natVoice').onchange = async () => {
+  store.set('pax_voice', $('natVoice').value);
+  if ($('natOn').checked) { try { await getTts(); } catch (e) { spkErr("Couldn't load the voice: " + e.message); } }
+};
+
+function showProgress(p) {
+  if (!p || !p.url || !/\.onnx$/.test(p.url) || !p.total) return;
+  const pct = Math.min(100, Math.round(p.loaded * 100 / p.total));
+  $('natProg').classList.remove('hidden');
+  $('natBar').style.width = pct + '%';
+  $('natPct').textContent = pct < 100 ? `Downloading the voice… ${pct}% of ${Math.round(p.total / 1e6)} MB` : 'Voice ready';
+}
+
+// load (and the first time, download) the chosen voice
+async function getTts(onProgress) {
+  const v = $('natVoice').value;
+  if (ttsSession && ttsVoice === v) return ttsSession;
+  if (ttsLoading && ttsVoice === v) return ttsLoading;
+  ttsVoice = v;
+  ttsLoading = (async () => {
+    if (!ttsMod) ttsMod = await import('./voice/tts.js');
+    ttsMod.TtsSession._instance = null;                 // start fresh when the voice changes
+    const sess = await ttsMod.TtsSession.create({
+      voiceId: v,
+      progress: p => { showProgress(p); onProgress && onProgress(p); },
+      wasmPaths: { onnxWasm: VOICE_BASE, piperData: VOICE_BASE + 'piper_phonemize.data', piperWasm: VOICE_BASE + 'piper_phonemize.wasm' },
+    });
+    if (ttsVoice === v) ttsSession = sess;
+    $('natPct').textContent = 'Voice ready'; $('natBar').style.width = '100%';
+    return sess;
+  })();
+  try { return await ttsLoading; }
+  catch (e) { ttsSession = null; ttsVoice = null; if (ttsMod) ttsMod.TtsSession._instance = null; throw e; }
+  finally { ttsLoading = null; }
+}
+
+// what Pax says, tidied up for speaking (same length the speaker would say)
+function voiceText(t) {
+  t = String(t || '').replace(/https?:\/\/\S+/g, ' link ').replace(/[*_#`>|~\[\]{}]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (t.length > 450) { const cut = t.slice(0, 450); const e = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? ')); t = e > 100 ? cut.slice(0, e + 1) : cut; }
+  return t;
+}
+
+// 16-bit sound → 8-bit mu-law (what the speaker plays)
+function linToUlaw(x) {
+  const BIAS = 0x84, CLIP = 32635;
+  let sign = 0;
+  if (x < 0) { sign = 0x80; x = -x; }
+  x = Math.min(x, CLIP) + BIAS;
+  let exp = 7;
+  for (let m = 0x4000; exp > 0 && !(x & m); m >>= 1) exp--;
+  const mant = (x >> (exp + 3)) & 0x0F;
+  return (~(sign | (exp << 4) | mant)) & 0xFF;
+}
+
+// the voice program's WAV → mu-law at 22050 Hz, louder and tidy, as base64. Returns [base64, seconds]
+async function wavToSpeaker(blob) {
+  const buf = await blob.arrayBuffer(), v = new DataView(buf);
+  let rate = 22050, off = 12, data = null;
+  while (off + 8 <= v.byteLength) {
+    const id = String.fromCharCode(v.getUint8(off), v.getUint8(off + 1), v.getUint8(off + 2), v.getUint8(off + 3));
+    const size = v.getUint32(off + 4, true);
+    if (id === 'fmt ') rate = v.getUint32(off + 12, true);
+    if (id === 'data') { data = new Int16Array(buf.slice(off + 8, off + 8 + Math.min(size, v.byteLength - off - 8))); break; }
+    off += 8 + size + (size & 1);
+  }
+  if (!data || !data.length) throw new Error('no sound came out');
+  // to 22050 Hz if the voice uses another rate
+  let pcm = data;
+  if (rate !== 22050) {
+    const n = Math.floor(data.length * 22050 / rate); pcm = new Int16Array(n);
+    for (let i = 0; i < n; i++) { const p = i * rate / 22050, k = Math.floor(p), f = p - k; pcm[i] = (data[k] || 0) * (1 - f) + (data[k + 1] || 0) * f; }
+  }
+  // make it nice and loud without clipping
+  let peak = 1; for (let i = 0; i < pcm.length; i++) peak = Math.max(peak, Math.abs(pcm[i]));
+  const gain = Math.min(4, 30000 / peak);
+  const u = new Uint8Array(pcm.length);
+  for (let i = 0; i < pcm.length; i++) u[i] = linToUlaw(Math.round(pcm[i] * gain));
+  let bin = '';
+  for (let i = 0; i < u.length; i += 0x8000) bin += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+  return [btoa(bin), pcm.length / 22050];
+}
+
+// make the voice for Pax's answer and hand it to the speaker. Returns how many seconds it is.
+async function voiceToSpeaker(id, reply, status) {
+  try {
+    await rpc('pax_speaker_voice_state', { p_token: token, p_id: id, p_state: 'making' });
+    const sess = await getTts(p => { if (p && p.total && /\.onnx$/.test(p.url)) status('🔊 Downloading the voice… ' + Math.round(p.loaded * 100 / p.total) + '%'); });
+    status('🔊 Making the voice…');
+    const wav = await sess.predict(voiceText(reply));
+    const [b64, secs] = await wavToSpeaker(wav);
+    status('🔊 Sending to the speaker…');
+    await rpc('pax_speaker_audio_put', { p_token: token, p_id: id, p_audio: b64 });
+    return secs;
+  } catch (e) {
+    rpc('pax_speaker_voice_state', { p_token: token, p_id: id, p_state: 'failed' }).catch(() => {});
+    throw e;
+  }
+}
+
+$('natPreview').onclick = async () => {
+  spkErr('');
+  const b = $('natPreview'); b.disabled = true; b.textContent = 'Loading the voice…';
+  try {
+    const sess = await getTts();
+    b.textContent = 'Making it…';
+    const wav = await sess.predict("Hi, I'm Pax. This is how I'll sound on your speaker.");
+    const a = new Audio(URL.createObjectURL(wav)); await a.play();
+  } catch (e) { spkErr("Couldn't play the voice: " + e.message); }
+  b.disabled = false; b.textContent = 'Hear it on this phone';
+};
+
+// keep the screen awake in hands-free mode, so the phone can keep making the voice
+let wakeLock = null;
+async function keepAwake(on) {
+  try {
+    if (on && !wakeLock && navigator.wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); }
+    if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch (e) { /* not allowed here: fine */ }
+}
+$('handsFree').addEventListener('change', () => keepAwake($('handsFree').checked));
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && $('handsFree').checked) keepAwake(true); });
 
 show();
 </script>
